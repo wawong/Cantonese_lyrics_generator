@@ -1,0 +1,6 @@
+# Minimal install for a PC that only registers songs into the encrypted database
+# (prepare_data.py --stage register, songdb.py). No PyTorch, no GPU.
+# Used by: TORCH_CUDA=none ./setup.sh   (Windows: set TORCH_CUDA=none & setup.bat)
+cryptography
+keyring
+imageio-ffmpeg

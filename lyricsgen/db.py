@@ -17,7 +17,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ROLES = ("singer", "composer", "lyricist", "arranger", "producer")
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+# Columns added after version 1: (table, column, type)
+MIGRATIONS = [("songs", "audio_file", "TEXT"), ("songs", "audio_ext", "TEXT"),
+              ("songs", "audio_sha256", "TEXT")]
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS people (
@@ -36,6 +39,9 @@ CREATE TABLE IF NOT EXISTS songs (
     source_sha256  TEXT,
     duration_s     REAL,
     lyrics_raw     TEXT,                      -- lyrics.txt exactly as provided
+    audio_file     TEXT,                      -- encrypted audio, relative to the repo (audio/<slug>.enc)
+    audio_ext      TEXT,                      -- format inside it: .mka / .mp3 / .m4a ...
+    audio_sha256   TEXT,                      -- of the decrypted audio, to verify it
     excluded       INTEGER NOT NULL DEFAULT 0,-- 1 = skip in training
     notes          TEXT,
     added_at       TEXT DEFAULT (datetime('now')),
@@ -95,6 +101,10 @@ CREATE TABLE IF NOT EXISTS training_run_songs (
     split    TEXT NOT NULL CHECK (split IN ('train','val')),
     PRIMARY KEY (run_id, song_id)
 );
+CREATE TABLE IF NOT EXISTS settings (
+    key    TEXT PRIMARY KEY,
+    value  BLOB
+);
 CREATE INDEX IF NOT EXISTS idx_credits_person ON credits(person_id);
 CREATE INDEX IF NOT EXISTS idx_phrases_song ON phrases(song_id);
 """
@@ -121,7 +131,11 @@ def _init(conn):
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
-    if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
+    if conn.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+        for table, col, typ in MIGRATIONS:
+            cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+            if col not in cols:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         conn.commit()
     return conn
@@ -147,7 +161,18 @@ def connect(path=None) -> sqlite3.Connection:
 
 # --- songs & credits -------------------------------------------------------
 SONG_FIELDS = ("title", "album", "year", "source_file", "source_sha256",
-               "duration_s", "lyrics_raw", "excluded", "notes")
+               "duration_s", "lyrics_raw", "audio_file", "audio_ext", "audio_sha256",
+               "excluded", "notes")
+
+
+def audio_key(conn) -> bytes:
+    """Random key for the encrypted audio files, stored inside the database."""
+    row = conn.execute("SELECT value FROM settings WHERE key = 'audio_key'").fetchone()
+    if row:
+        return bytes(row["value"])
+    key = os.urandom(32)
+    conn.execute("INSERT INTO settings (key, value) VALUES ('audio_key', ?)", (key,))
+    return key
 
 
 def song_id(conn, slug):

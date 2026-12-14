@@ -76,6 +76,33 @@ def decrypt(blob: bytes, key: bytes) -> bytes:
         raise WrongPassword("wrong password, or the file is damaged") from None
 
 
+# --- encrypted side files (audio) -----------------------------------------------------
+# Encrypted with a random key kept inside the (password-encrypted) database, so a
+# password change never needs to touch them.
+BLOB_MAGIC = b"LYRAU\x01"
+
+
+def encrypt_blob(data: bytes, key: bytes) -> bytes:
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    nonce = os.urandom(NONCE_LEN)
+    header = BLOB_MAGIC + nonce
+    return header + AESGCM(key).encrypt(nonce, data, header)
+
+
+def decrypt_blob(blob: bytes, key: bytes) -> bytes:
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    if blob[:len(BLOB_MAGIC)] != BLOB_MAGIC:
+        raise ValueError("not an encrypted audio file (bad header)")
+    header = blob[:len(BLOB_MAGIC) + NONCE_LEN]
+    try:
+        return AESGCM(key).decrypt(header[len(BLOB_MAGIC):], blob[len(header):], header)
+    except InvalidTag:
+        raise WrongPassword("audio file does not match this database's key, or is damaged") from None
+
+
 # --- remembered keys --------------------------------------------------------------
 def _key_id(salt: bytes) -> str:
     return hashlib.sha256(salt).hexdigest()[:16]

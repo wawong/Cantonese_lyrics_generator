@@ -52,7 +52,7 @@ def cmd_show(conn, args):
     a = conn.execute("SELECT match_ratio, pitched_ratio, whisper_model, processed_at "
                      "FROM alignments WHERE song_id = ?", (s["id"],)).fetchone()
     for k in ("slug", "title", "album", "year", "duration_s", "source_file", "source_sha256",
-              "excluded", "notes", "added_at", "updated_at"):
+              "audio_file", "audio_ext", "excluded", "notes", "added_at", "updated_at"):
         if s[k] is not None:
             print(f"{k:14s} {s[k]}")
     for role, names in db.credits_of(conn, s["id"]).items():

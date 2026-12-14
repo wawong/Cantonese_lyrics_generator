@@ -7,6 +7,8 @@
 #
 # Pick a different PyTorch CUDA build (default cu128):
 #   TORCH_CUDA=cu129 ./setup.sh
+# Only register songs into the database (no PyTorch, a few MB):
+#   TORCH_CUDA=none ./setup.sh
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -28,6 +30,15 @@ if ! { [ -x "$PY" ] && "$PY" -m pip --version >/dev/null 2>&1; }; then
     echo "[ERROR] Could not create the venv. On Debian/Ubuntu: sudo apt install python3-venv" >&2
     exit 1
   }
+fi
+
+if [ "$TORCH_CUDA" = "none" ]; then
+  echo "Installing requirements-lite.txt (register-only, no PyTorch) ..."
+  "$PY" -m pip install -r requirements-lite.txt
+  echo
+  echo "Setup complete (lite). You can run: prepare_data.py --stage register, songdb.py"
+  echo "  source .venv/bin/activate"
+  exit 0
 fi
 
 if [ -n "$WHEELS" ]; then

@@ -8,6 +8,9 @@ rem
 rem Pick a different PyTorch CUDA build (default cu128):
 rem   set TORCH_CUDA=cu129
 rem   setup.bat
+rem Only register songs into the database (no PyTorch, a few MB):
+rem   set TORCH_CUDA=none
+rem   setup.bat
 
 setlocal
 cd /d "%~dp0"
@@ -36,6 +39,15 @@ if errorlevel 1 (
 )
 
 :install
+if /i not "%TORCH_CUDA%"=="none" goto full
+echo Installing requirements-lite.txt [register-only, no PyTorch] ...
+"%PY%" -m pip install -r requirements-lite.txt
+if errorlevel 1 goto fail
+echo.
+echo Setup complete [lite]. You can run: prepare_data.py --stage register, songdb.py
+exit /b 0
+
+:full
 if defined WHEELS goto offline
 
 echo Installing PyTorch [%TORCH_CUDA%] ...

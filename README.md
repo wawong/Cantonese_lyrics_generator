@@ -36,17 +36,34 @@ The model learns how melody and word tones relate from songs you provide as vide
    - **Relative paths count from the repo folder**, not from the directory you run the command in.
    - A path ending in `.enc` is encrypted; any other path, such as `data/lyrics.db`, is a plain SQLite file.
 
-3. Run (inside the venv):
+3. **On the PC that has the `songs/` folder** (no GPU needed), register the songs:
+   ```bash
+   TORCH_CUDA=none ./setup.sh        # Windows: set TORCH_CUDA=none  then  setup.bat
+   source .venv/bin/activate         # Windows: .venv\Scripts\activate
+   python prepare_data.py --stage register
+   git add lyrics.db.enc audio/
+   git commit -m "Add songs"
+   git push
+   ```
+   `TORCH_CUDA=none` installs only `cryptography`, `keyring` and `imageio-ffmpeg` (a few MB, no PyTorch).
+   `register` saves the lyrics and credits to `lyrics.db.enc`. It also saves each song's audio, encrypted, as `audio/<song>.enc`:
+   - for a video file, the soundtrack is copied out losslessly and the video dropped;
+   - audio files are stored as they are.
+
+4. **On the GPU PC**, which needs only the repo and not `songs/`:
    ```bat
+   git pull
+   setup.bat
    python prepare_data.py
    python tone_stats.py
+   python train.py
    ```
-   `prepare_data.py` runs these stages. Each one skips work that's already done, so you can stop it and start it again:
+   `prepare_data.py` takes the song list and lyrics from the database and decrypts the audio as it goes. It runs these stages, and each one skips work that's already done, so you can stop it and start it again:
 
    | Stage | What it does | Approx. time per song (RTX 5080) |
    |---|---|---|
-   | `register` | Saves the song, lyrics and credits to the database | instant |
-   | `convert` | Extracts the audio to WAV with ffmpeg. ffmpeg comes from the `imageio-ffmpeg` package, so nothing extra needs installing. | ~2 s |
+   | `register` | Saves the song, lyrics, credits and encrypted audio. Runs only where `songs/` exists. | ~1 s |
+   | `convert` | Decrypts the audio and decodes it to WAV with ffmpeg. ffmpeg comes from the `imageio-ffmpeg` package, so nothing extra needs installing. | ~2 s |
    | `separate` | Separates the vocals with Demucs | ~10 s |
    | `asr` | Times each sung character with Whisper large-v3 | ~30–60 s |
    | `extract` | Gets the pitch track with torchcrepe, matches the lyrics to the timings, and saves each sung character to the database | ~5 s |
@@ -56,15 +73,17 @@ The model learns how melody and word tones relate from songs you provide as vide
    After `extract`, the database holds the Whisper output and the pitch track. You can then delete `data/cache/`, or lose it when the PC resets, without redoing any GPU work.
    If you **edit a `lyrics.txt`**, the next run notices the change and re-matches that song from the database, without the GPU.
 
-4. Check quality with `tone_stats.py`.
+5. Check quality with `tone_stats.py`.
    - Each song's **match** % is how much of its lyrics was matched to the singing. Below 50% usually means the `.txt` file doesn't match the recording.
    - The overall **agreement** score should be well above the shuffled baseline. That shows the melody follows the word tones, as it does in real Cantopop, and that the timing and pitch steps are working.
 
-`songs/`, `data/`, `models/` and plain `*.db` files are listed in `.gitignore`, so songs, the working cache and trained models are never pushed to GitHub. Only the encrypted `lyrics.db.enc` is committed. Use songs only for your own training, and don't redistribute them.
+`songs/`, `data/`, `models/` and plain `*.db` files are listed in `.gitignore`, so the original song files, the working cache and trained models are never pushed to GitHub. Only the encrypted `lyrics.db.enc` and `audio/*.enc` are committed. Use songs only for your own training, and don't redistribute them.
 
 ## Encrypted database
 
-`lyrics.db.enc` is safe to commit to this public repo. Without the password, nothing in it can be read: not the lyrics, the credits, or even the song names.
+`lyrics.db.enc` and `audio/*.enc` are safe to commit to this public repo. Without the password, nothing in them can be read: not the lyrics, the credits, the audio, or even the song names.
+
+The audio files are encrypted with a random key stored *inside* the database, so the password protects them too. Changing the password re-encrypts only `lyrics.db.enc`; the audio files stay as they are. Audio files are about 3–4 MB per song and are added to Git once, since they rarely change.
 
 **How it works**
 - The SQLite database is compressed, then encrypted with **AES-256-GCM**. The key is made from your password with **scrypt** (about 0.5 s per unlock), so each password guess is slow for an attacker too.
