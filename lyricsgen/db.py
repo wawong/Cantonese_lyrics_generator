@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ROLES = ("singer", "composer", "lyricist", "arranger", "producer")
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 # Columns added after version 1: (table, column, type)
 MIGRATIONS = [("songs", "audio_file", "TEXT"), ("songs", "audio_ext", "TEXT"),
               ("songs", "audio_sha256", "TEXT")]
@@ -100,6 +100,16 @@ CREATE TABLE IF NOT EXISTS training_run_songs (
     song_id  INTEGER NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
     split    TEXT NOT NULL CHECK (split IN ('train','val')),
     PRIMARY KEY (run_id, song_id)
+);
+CREATE TABLE IF NOT EXISTS training_samples (     -- lyrics generated when a run was scored
+    run_id   INTEGER NOT NULL REFERENCES training_runs(id) ON DELETE CASCADE,
+    idx      INTEGER NOT NULL,
+    song_id  INTEGER REFERENCES songs(id) ON DELETE SET NULL,
+    prompt   TEXT,      -- the melody as the model saw it
+    real     TEXT,      -- the real lyrics for that melody
+    raw      TEXT,      -- generated without tone steering
+    steered  TEXT,      -- generated with tone steering
+    PRIMARY KEY (run_id, idx)
 );
 CREATE TABLE IF NOT EXISTS settings (
     key    TEXT PRIMARY KEY,
@@ -296,6 +306,16 @@ def start_run(conn, base_model, params, splits, output_dir, n_phrases) -> int:
                      [(cur.lastrowid, sid, split) for sid, split in splits.items()])
     conn.commit()
     return cur.lastrowid
+
+
+def save_samples(conn, run_id, samples):
+    """samples: [(prompt, real, raw, steered, song_id), ...]"""
+    conn.execute("DELETE FROM training_samples WHERE run_id = ?", (run_id,))
+    conn.executemany(
+        "INSERT INTO training_samples (run_id, idx, song_id, prompt, real, raw, steered) "
+        "VALUES (?,?,?,?,?,?,?)",
+        [(run_id, i, sid, prompt, real, raw, steered)
+         for i, (prompt, real, raw, steered, sid) in enumerate(samples)])
 
 
 def finish_run(conn, run_id, status, metrics=None, notes=None):

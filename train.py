@@ -20,6 +20,8 @@ Each run:
        tone_agreement(_ref) stricter: tones move exactly with the melody;
   5. records everything in the training_runs table (see: python songdb.py runs).
 The adapter is saved to models/run_<timestamp>/ along with samples.txt and run.json.
+The generated sample lines are also stored in the database; see them with
+    python songdb.py show-run <run number>
 """
 from lyricsgen.bootstrap import use_venv
 
@@ -157,7 +159,7 @@ def evaluate(model, tok, examples, device, tone_weight=1.0):
         raw_pairs += tone_pairs(ex["midis"], tones(raw), *timing)
         gen_pairs += tone_pairs(ex["midis"], tones(steered), *timing)
         ref_pairs += tone_pairs(ex["midis"], tones(ex["target"]), *timing)
-        samples.append((ex["prompt"], ex["target"], raw, steered))
+        samples.append((ex["prompt"], ex["target"], raw, steered, ex["song_id"]))
     set_training(model, True)
     return {
         "length_match": len_ok / max(1, len(examples)),
@@ -230,7 +232,7 @@ def train_and_eval(args, train, val, out_dir):
     scores, samples = evaluate(model, tok, eval_set, device, args.tone_weight)
 
     with open(out_dir / "samples.txt", "w", encoding="utf-8") as f:
-        for prompt, ref, raw, steered in samples:
+        for prompt, ref, raw, steered, _ in samples:
             f.write(f"{prompt}\n  real   : {ref}\n  raw    : {raw}\n  steered: {steered}\n\n")
     metrics = {**scores,
                "train_loss": history[-1]["train_loss"],
@@ -239,7 +241,7 @@ def train_and_eval(args, train, val, out_dir):
     (out_dir / "run.json").write_text(json.dumps(
         {"params": {k: v for k, v in vars(args).items() if k != "db"},
          "history": history, "metrics": metrics}, ensure_ascii=False, indent=1), encoding="utf-8")
-    return metrics
+    return metrics, samples
 
 
 def main():
@@ -267,7 +269,7 @@ def main():
     run_id = db.start_run(conn, args.base_model, params, splits, out_dir, len(train) + len(val))
     print(f"Training run #{run_id} -> {out_dir}")
     try:
-        metrics = train_and_eval(args, train, val, out_dir)
+        metrics, samples = train_and_eval(args, train, val, out_dir)
     except BaseException as e:  # record crashes and Ctrl+C too
         import traceback
 
@@ -278,6 +280,7 @@ def main():
         db.finish_run(conn, run_id, "failed",
                       notes=f"{type(e).__name__}: {e} [at {where}; in {lib}]"[:500])
         raise
+    db.save_samples(conn, run_id, samples)   # travels with the database (share_db.py)
     db.finish_run(conn, run_id, "done", metrics, args.notes)
     print("\nResults:")
     for k, v in metrics.items():

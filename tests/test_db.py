@@ -107,6 +107,19 @@ class DbTest(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT split FROM training_run_songs").fetchone()[0], "train")
 
 
+class SamplesTest(unittest.TestCase):
+    def test_save_and_cascade(self):
+        conn = db.connect(":memory:")
+        sid = db.upsert_song(conn, "s1")
+        rid = db.start_run(conn, "base", {}, {sid: "train"}, "models/x", 2)
+        db.save_samples(conn, rid, [("p1", "我愛你", "你愛我", "天天見", sid), ("p2", "甲乙", "丙丁", "戊己", sid)])
+        db.save_samples(conn, rid, [("p1", "我愛你", "你愛我", "天天見", sid)])   # replaces, not appends
+        rows = conn.execute("SELECT idx, real, raw, steered FROM training_samples").fetchall()
+        self.assertEqual([tuple(r) for r in rows], [(0, "我愛你", "你愛我", "天天見")])
+        conn.execute("DELETE FROM training_runs WHERE id = ?", (rid,))
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM training_samples").fetchone()[0], 0)
+
+
 class DbPathTest(unittest.TestCase):
     def test_relative_paths_resolve_from_repo(self):
         import os

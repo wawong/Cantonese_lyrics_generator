@@ -192,6 +192,12 @@ Scores are stored in `training_runs` and listed by `python songdb.py runs`:
 
 The adapter, `samples.txt` (real lyrics next to generated ones) and `run.json` are saved in `models/run_<timestamp>/`.
 
+The sample lines are also stored in the database (`training_samples`), so they travel with `share_db.py`. To view them:
+```bat
+python songdb.py show-run 7
+```
+This shows the melody's steps and the real, raw and steered lines. Under each line are the characters' 0243 levels, with an `x` wherever a tone moves against the melody.
+
 Aim for at least 100–200 songs before training expecting useful results. With a handful of songs, a run only proves the pipeline works.
 
 ## Checking a GPU machine

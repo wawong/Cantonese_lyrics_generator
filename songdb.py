@@ -8,6 +8,7 @@
     python songdb.py people [--role lyricist]
     python songdb.py person 林夕                              # every song credited to someone
     python songdb.py runs                                     # training history
+    python songdb.py show-run 7                               # a run's generated lines vs the real ones
     python songdb.py forget-password                          # do this before leaving a shared PC
     python songdb.py change-password
     python songdb.py import-plain data/lyrics.db              # move an unencrypted db into lyrics.db.enc
@@ -133,6 +134,69 @@ def cmd_runs(conn, args):
             print(f"     notes: {r['notes']}")
 
 
+def melody_steps(prompt):
+    """From a training prompt's 走向 line: per note (step in semitones or None, rest before?)."""
+    line = next((ln for ln in prompt.splitlines() if ln.startswith("走向：")), "")
+    out, rest = [], False
+    for tok in line[len("走向："):].split():
+        if tok == "|":
+            rest = True
+            continue
+        out.append((int(tok) if tok.lstrip("+-").isdigit() else None, rest))
+        rest = False
+    return out
+
+
+def tone_line(text, steps):
+    """(0243 levels, marks): 'x' under a character whose tone moves against the melody."""
+    try:
+        from lyricsgen.cantonese import jyutping_of, tone_class
+    except ImportError:
+        return "", ""
+    try:
+        cls = [tone_class(j) for j in jyutping_of(text)] if text else []
+    except ImportError:          # pycantonese not installed
+        return "", ""
+    sign = lambda x: 0 if x == 0 else (1 if x > 0 else -1)
+    marks = []
+    for i, c in enumerate(cls):
+        bad = False
+        if 0 < i < len(steps) and steps[i][0] is not None and not steps[i][1] \
+                and c is not None and cls[i - 1] is not None:
+            bad = sign(steps[i][0]) * sign(c - cls[i - 1]) == -1
+        marks.append("x" if bad else " ")
+    return "".join("?" if c is None else str(c) for c in cls), "".join(marks)
+
+
+def cmd_show_run(conn, args):
+    r = conn.execute("SELECT * FROM training_runs WHERE id = ?", (args.run,)).fetchone()
+    if not r:
+        sys.exit(f"No training run #{args.run}.")
+    m = json.loads(r["metrics_json"]) if r["metrics_json"] else {}
+    print(f"Run #{r['id']}  {r['started_at']}  {r['status']}  {r['base_model']}  "
+          f"songs={r['n_songs']} phrases={r['n_phrases']}")
+    print("  " + ", ".join(f"{k}={v:.3f}" if isinstance(v, float) else f"{k}={v}" for k, v in m.items()))
+    rows = conn.execute("""SELECT t.*, s.slug FROM training_samples t LEFT JOIN songs s ON s.id = t.song_id
+                           WHERE run_id = ? ORDER BY idx LIMIT ?""", (args.run, args.limit)).fetchall()
+    if not rows:
+        print("\nNo sample lines stored for this run (runs before this feature only have samples.txt).")
+        return
+    print("\n0243 levels under each line; x = tone moves against the melody\n")
+    for row in rows:
+        steps = melody_steps(row["prompt"] or "")
+        walk = " ".join(("| " if rest else "") + ("·" if i == 0 else "?" if st is None
+                                                  else f"{st:+d}" if st else "0")
+                        for i, (st, rest) in enumerate(steps))
+        print(f"[{row['slug'] or '?'}]  melody steps: {walk}")
+        for label in ("real", "raw", "steered"):
+            text = row[label] or ""
+            levels, marks = tone_line(text, steps)
+            print(f"  {label:8s}{text}")
+            if levels:
+                print(f"  {'':8s}{levels}   {marks.rstrip() and 'clashes: ' + marks.replace(' ', '.')}")
+        print()
+
+
 def _need_encrypted(path):
     if not db.is_encrypted(path):
         sys.exit(f"{path} is not an encrypted database (.enc).")
@@ -199,6 +263,9 @@ def main():
     p = sub.add_parser("person")
     p.add_argument("name")
     sub.add_parser("runs")
+    p = sub.add_parser("show-run", help="a training run's scores and generated sample lines")
+    p.add_argument("run", type=int)
+    p.add_argument("--limit", type=int, default=20)
     sub.add_parser("forget-password", help="remove the remembered password from this computer")
     sub.add_parser("change-password", help="re-encrypt the database with a new password")
     p = sub.add_parser("import-plain", help="copy an unencrypted .db into a new encrypted database")
@@ -211,7 +278,7 @@ def main():
         return special[args.cmd](args)
     conn = db.connect(args.db)
     {"list": cmd_list, "show": cmd_show, "set": cmd_set, "people": cmd_people,
-     "person": cmd_person, "runs": cmd_runs}[args.cmd](conn, args)
+     "person": cmd_person, "runs": cmd_runs, "show-run": cmd_show_run}[args.cmd](conn, args)
 
 
 if __name__ == "__main__":
