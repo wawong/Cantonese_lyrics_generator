@@ -10,6 +10,10 @@ the timing or pitch for that song is probably wrong.
 
     python tone_stats.py [--db PATH] [--min-match 0.5]
 """
+from lyricsgen.bootstrap import use_venv
+
+use_venv()  # re-run with .venv's Python if started with another one
+
 import argparse
 import random
 import sys

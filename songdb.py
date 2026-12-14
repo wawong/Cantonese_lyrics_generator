@@ -15,6 +15,10 @@
 Several names for one role are separated by / or 、  e.g. composer=甲/乙
 Add --db PATH (or set LYRICS_DB) to use a database outside the default data/lyrics.db.
 """
+from lyricsgen.bootstrap import use_venv
+
+use_venv()  # re-run with .venv's Python if started with another one
+
 import argparse
 import json
 import sys

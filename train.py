@@ -16,6 +16,10 @@ Each run:
   5. records everything in the training_runs table (see: python songdb.py runs).
 The adapter is saved to models/run_<timestamp>/ along with samples.txt and run.json.
 """
+from lyricsgen.bootstrap import use_venv
+
+use_venv()  # re-run with .venv's Python if started with another one
+
 import argparse
 import json
 import math

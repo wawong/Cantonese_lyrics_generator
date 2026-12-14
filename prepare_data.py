@@ -23,6 +23,10 @@ The audio stages read the song list and lyrics from the database and the audio
 from audio/*.enc, so the GPU PC needs only the repo (lyrics.db.enc + audio/),
 not the songs/ folder. data/cache/ can be deleted once a song is extracted.
 """
+from lyricsgen.bootstrap import use_venv
+
+use_venv()  # re-run with .venv's Python if started with another one
+
 import argparse
 import hashlib
 import json

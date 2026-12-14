@@ -7,6 +7,10 @@ Run on the target machine:
 
 Exits 0 if every check passes, 1 otherwise.
 """
+from lyricsgen.bootstrap import use_venv
+
+use_venv()  # re-run with .venv's Python if started with another one
+
 import argparse
 import platform
 import shutil
