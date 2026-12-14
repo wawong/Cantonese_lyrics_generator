@@ -19,8 +19,8 @@ import struct
 import sys
 from pathlib import Path
 
-from lyricsgen.cantonese import (CJK, REPEAT_MARKS, clean_lyrics, parse_header, parse_info,
-                                 read_text, split_header)
+from lyricsgen.cantonese import (CJK, REPEAT_MARKS, SECTION_TAG, clean_lyrics, expand_lyrics,
+                                 parse_header, parse_info, read_text, split_header)
 
 ROOT = Path(__file__).resolve().parent
 SONGS = ROOT / "songs"
@@ -131,7 +131,7 @@ def check(folder: Path):
     starts = {ln.strip()[0] for ln in body if ln.strip() and ln.strip()[0] in REPEAT_MARKS}
     for ln in body:
         s = ln.strip()
-        if not s:
+        if not s or SECTION_TAG.fullmatch(s):
             continue
         marks = {c for c in s if c in REPEAT_MARKS}
         if marks and s[0] not in REPEAT_MARKS:
@@ -140,6 +140,7 @@ def check(folder: Path):
                                 "If it means 'the chorus is sung again', write the repeat out")
             elif not marks & starts:
                 problems.append(f"'{s}' repeats a block that no line starts with")
+    for s in expand_lyrics(text):          # only lines that will be treated as sung
         latin = len(re.findall(r"[A-Za-z]", s))
         if latin > 10 and latin > len(CJK.findall(s)):
             notes.append(f"        mostly English, will be skipped: '{s[:40]}'")

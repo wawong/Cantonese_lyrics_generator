@@ -15,6 +15,11 @@ REPEAT_WORD = re.compile(r"repeat|重唱|重複|重复|副歌", re.I)
 REPEAT_COUNT = re.compile(r"[x×X]\s*(\d)")
 HEADER_LINES = 8  # a title + credits header is expected within the first few lines
 
+# Text that lyrics websites (e.g. Genius) mix into copied lyrics.
+SECTION_TAG = re.compile(r"[\[【［〔(（][^\]】］〕)）]{0,30}[\]】］〕)）]")   # [主歌一], 【副歌】, (Chorus)
+WIDGET_STARTS = {"you might also like", "you may also like", "相關歌曲", "推薦歌曲"}
+REPEAT_INSTRUCTION = re.compile(r"repeat|重唱|重複|重复", re.I)   # "(Repeat *)" is not a label
+
 # 0243: the four melodic pitch levels Cantonese lyricists use. Entering tones
 # (-p/-t/-k endings) are written as 1/3/6 in Jyutping, so they map correctly.
 TONE_TO_0243 = {1: 4, 2: 3, 3: 3, 5: 2, 6: 2, 4: 0}
@@ -119,11 +124,21 @@ def expand_lyrics(text: str) -> list[str]:
     """
     _, lines = split_header(text)
     out, blocks, current, last_mark = [], {}, None, None
+    in_widget = False
     for ln in lines:
         if not ln:
             current = None  # a blank line ends a marked block
+            in_widget = False
             continue
-        if META.search(ln):
+        if SECTION_TAG.fullmatch(ln) and not REPEAT_INSTRUCTION.search(ln) \
+                and not any(c in REPEAT_MARKS for c in ln):
+            current = None  # [主歌一] / [副歌] / 【Chorus】: a label, not sung
+            in_widget = False
+            continue
+        if ln.lower() in WIDGET_STARTS:
+            in_widget = True  # a lyrics site's "You might also like" box: skip to the next label
+            continue
+        if in_widget or META.search(ln):
             continue
         marks = [REPEAT_MARKS[c] for c in ln if c in REPEAT_MARKS]
         has_lyrics = bool(CJK.findall(REPEAT_WORD.sub("", ln)))
