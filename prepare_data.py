@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""Turn MP3 + plain-text lyrics into per-character (char, tone, note) training data.
+
+Put each song in data/raw/ as a pair with the same name:
+    data/raw/<song>.mp3
+    data/raw/<song>.txt      (plain lyrics, one line per sung line)
+
+Run:
+    python prepare_data.py               # all stages, all songs
+    python prepare_data.py --stage asr   # just one stage
+    python prepare_data.py --song "<song>"
+
+The stages run separately so only one big model is on the GPU at a time.
+Results are cached in data/cache/<song>/, so an interrupted run resumes where it stopped:
+    separate : Demucs vocal stem               -> vocals.wav
+    asr      : Whisper char timestamps          -> asr.json
+    extract  : align lyrics + per-char pitch    -> data/processed/<song>.json
+"""
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+RAW, CACHE, OUT = ROOT / "data/raw", ROOT / "data/cache", ROOT / "data/processed"
+AUDIO_EXT = (".mp3", ".wav", ".flac", ".m4a", ".ogg")
+
+
+def find_songs(only=None):
+    songs = []
+    for audio in sorted(RAW.iterdir()):
+        if audio.suffix.lower() not in AUDIO_EXT:
+            continue
+        lyrics = audio.with_suffix(".txt")
+        if not lyrics.exists():
+            print(f"[skip] {audio.name}: no {lyrics.name}")
+            continue
+        if only and audio.stem != only:
+            continue
+        songs.append((audio.stem, audio, lyrics))
+    return songs
+
+
+def device():
+    import torch
+
+    if torch.cuda.is_available():
+        return "cuda"
+    print("[WARN] No CUDA GPU found; running on CPU will be very slow.")
+    return "cpu"
+
+
+def free_gpu():
+    import gc
+    import torch
+
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
+def stage_separate(songs, dev):
+    import soundfile as sf
+    from lyricsgen.audio import SR, load_demucs, separate_vocals
+
+    todo = [s for s in songs if not (CACHE / s[0] / "vocals.wav").exists()]
+    if not todo:
+        return
+    model = load_demucs(dev)
+    for i, (name, audio, _) in enumerate(todo, 1):
+        t = time.time()
+        (CACHE / name).mkdir(parents=True, exist_ok=True)
+        vocals = separate_vocals(model, audio, dev)
+        sf.write(CACHE / name / "vocals.wav", vocals, SR)
+        print(f"[separate {i}/{len(todo)}] {name} ({time.time() - t:.0f}s)")
+    del model
+    free_gpu()
+
+
+def stage_asr(songs, dev, whisper_name):
+    from lyricsgen.audio import SR, load_audio, load_whisper, transcribe
+    from lyricsgen.cantonese import clean_lyrics, read_text
+
+    todo = [s for s in songs
+            if (CACHE / s[0] / "vocals.wav").exists() and not (CACHE / s[0] / "asr.json").exists()]
+    if not todo:
+        return
+    model = load_whisper(whisper_name, dev)
+    for i, (name, _, lyrics) in enumerate(todo, 1):
+        t = time.time()
+        vocals = load_audio(CACHE / name / "vocals.wav", SR)
+        prompt = "，".join(clean_lyrics(read_text(lyrics)))[:100]
+        chars = transcribe(model, vocals, prompt)
+        (CACHE / name / "asr.json").write_text(
+            json.dumps(chars, ensure_ascii=False), encoding="utf-8")
+        print(f"[asr {i}/{len(todo)}] {name}: {len(chars)} chars ({time.time() - t:.0f}s)")
+    del model
+    free_gpu()
+
+
+def stage_extract(songs, dev, force):
+    from lyricsgen.align import align
+    from lyricsgen.audio import SR, load_audio, note_of, pitch_track
+    from lyricsgen.cantonese import clean_lyrics, jyutping_of, read_text, tone, tone_class
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    for i, (name, _, lyrics) in enumerate(songs, 1):
+        out = OUT / f"{name}.json"
+        asr_file = CACHE / name / "asr.json"
+        if not asr_file.exists() or (out.exists() and not force):
+            continue
+        lines = clean_lyrics(read_text(lyrics))
+        flat = "".join(lines)
+        lyric_jp = [jp for line in lines for jp in jyutping_of(line)]
+        asr = json.loads(asr_file.read_text(encoding="utf-8"))
+        asr_jp = jyutping_of("".join(c for c, _, _ in asr)) if asr else []
+        times, ratio = align(lyric_jp, asr_jp, [(s, e) for _, s, e in asr])
+
+        midi = pitch_track(load_audio(CACHE / name / "vocals.wav", SR), dev)
+        k, out_lines, voiced = 0, [], 0
+        for line in lines:
+            chars = []
+            for ch in line:
+                jp, t = lyric_jp[k], times[k]
+                note = note_of(midi, *t) if t else None
+                voiced += note is not None
+                chars.append({
+                    "c": ch, "jp": jp, "tone": tone(jp), "cls": tone_class(jp),
+                    "start": round(t[0], 3) if t else None,
+                    "end": round(t[1], 3) if t else None,
+                    "midi": note,
+                })
+                k += 1
+            out_lines.append({"text": line, "chars": chars})
+        out.write_text(json.dumps({
+            "song": name,
+            "match_ratio": round(ratio, 3),
+            "pitched_ratio": round(voiced / max(1, len(flat)), 3),
+            "lines": out_lines,
+        }, ensure_ascii=False, indent=1), encoding="utf-8")
+        flag = "" if ratio >= 0.5 else "  <-- low match: check the lyrics file"
+        print(f"[extract {i}/{len(songs)}] {name}: matched {ratio:.0%}, "
+              f"pitched {voiced}/{len(flat)} chars{flag}")
+
+
+def main():
+    # Windows consoles may not be UTF-8; never crash on printing a song name.
+    sys.stdout.reconfigure(errors="replace")
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--stage", choices=["all", "separate", "asr", "extract"], default="all")
+    ap.add_argument("--song", help="process only this song (file name without extension)")
+    ap.add_argument("--whisper-model", default="large-v3")
+    ap.add_argument("--force", action="store_true", help="redo the extract stage")
+    args = ap.parse_args()
+
+    if not RAW.exists():
+        RAW.mkdir(parents=True)
+        print(f"Created {RAW}. Put <song>.mp3 + <song>.txt pairs there and run again.")
+        return
+    songs = find_songs(args.song)
+    if not songs:
+        print(f"No songs found in {RAW}.")
+        return
+    print(f"{len(songs)} song(s) found.")
+    dev = device()
+    if args.stage in ("all", "separate"):
+        stage_separate(songs, dev)
+    if args.stage in ("all", "asr"):
+        stage_asr(songs, dev, args.whisper_model)
+    if args.stage in ("all", "extract"):
+        stage_extract(songs, dev, args.force)
+
+
+if __name__ == "__main__":
+    main()

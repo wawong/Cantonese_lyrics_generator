@@ -41,7 +41,7 @@ if defined WHEELS goto offline
 echo Installing PyTorch [%TORCH_CUDA%] ...
 "%PY%" -m pip install --upgrade pip
 if errorlevel 1 goto fail
-"%PY%" -m pip install torch --index-url https://download.pytorch.org/whl/%TORCH_CUDA%
+"%PY%" -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/%TORCH_CUDA%
 if errorlevel 1 goto fail
 echo Installing requirements.txt ...
 "%PY%" -m pip install -r requirements.txt
@@ -50,7 +50,7 @@ goto check
 
 :offline
 echo Installing offline from %WHEELS% ...
-"%PY%" -m pip install --no-index --find-links "%WHEELS%" torch -r requirements.txt
+"%PY%" -m pip install --no-index --find-links "%WHEELS%" torch torchaudio -r requirements.txt
 if errorlevel 1 goto fail
 
 :check

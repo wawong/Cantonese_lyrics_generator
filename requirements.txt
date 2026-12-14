@@ -1,8 +1,14 @@
 # Project dependencies, installed by setup.bat / setup.sh.
 #
-# Do NOT list torch here: the setup scripts install it from the PyTorch CUDA
-# index. Listing it here could make pip replace it with a CPU-only build from PyPI.
-#
-# Add one package per line, e.g.:
-# transformers
-# numpy
+# Do NOT list torch or torchaudio here: the setup scripts install them from the
+# PyTorch CUDA index. Listing them here could make pip replace them with
+# CPU-only builds from PyPI.
+
+# Data preparation (prepare_data.py)
+demucs          # vocal separation
+openai-whisper  # Cantonese speech recognition with timestamps
+torchcrepe      # singing pitch tracking
+librosa         # audio loading / resampling (reads MP3 without ffmpeg)
+soundfile
+pycantonese     # Jyutping / tones
+numpy

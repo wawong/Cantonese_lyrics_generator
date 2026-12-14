@@ -1,5 +1,43 @@
 # Cantonese Lyrics Generator
 
+Goal: take a melody and generate Cantonese lyrics whose word tones fit it (協音 / 0243).
+The model learns how melody and word tones relate from songs you provide as MP3s plus their plain-text lyrics.
+
+## Preparing training data
+
+1. Put each song in `data/raw/` as a pair with the **same file name**:
+   ```
+   data/raw/海闊天空.mp3
+   data/raw/海闊天空.txt
+   ```
+   The `.txt` file holds the lyrics, one sung line per line. Lyrics copied from the web are fine: credit lines (`作詞：…`), English words and punctuation are removed automatically.
+   **Write repeated choruses out in full.** A note like "(重複副歌)" breaks the timing.
+   The file can be saved as UTF-8 or Big5.
+
+2. Run (inside the venv):
+   ```bat
+   python prepare_data.py
+   python tone_stats.py
+   ```
+   `prepare_data.py` runs three stages, and each one caches its results in `data/cache/`, so you can stop it and start it again:
+
+   | Stage | What it does | Approx. time per song (RTX 5080) |
+   |---|---|---|
+   | `separate` | Separates the vocals with Demucs | ~10 s |
+   | `asr` | Times each sung character with Whisper large-v3 | ~30–60 s |
+   | `extract` | Matches the lyrics to those timings, then gets each character's pitch with torchcrepe | ~5 s |
+
+   The first run also downloads the models: about 3 GB for Whisper and 80 MB for Demucs.
+   Output: one `data/processed/<song>.json` per song, giving each character's Jyutping, tone, 0243 level, timing and MIDI pitch.
+
+3. Check quality with `tone_stats.py`.
+   - Each song's **match** % is how much of its lyrics was matched to the singing. Below 50% usually means the `.txt` file doesn't match the recording.
+   - The overall **agreement** score should be well above the shuffled baseline. That shows the melody follows the word tones, as it does in real Cantopop, and that the timing and pitch steps are working.
+
+`data/` is listed in `.gitignore`, so MP3s and lyrics are never pushed to GitHub. Use songs only for your own training, and don't redistribute them.
+
+Aim for at least 100–200 songs before training. More songs means better learning of how melody and tones fit.
+
 ## Checking a GPU machine
 
 `check_gpu.py` checks that the NVIDIA driver, PyTorch (CUDA build) and cuDNN work on a machine. It ends with exit code 0 when every check passes and 1 otherwise.
@@ -53,7 +91,7 @@ PCs that wipe on reboot need about 3 GB downloaded on every visit. To avoid that
 Do this on a machine with the **same OS and Python version** as the target PC:
 
 ```bat
-pip download torch --index-url https://download.pytorch.org/whl/cu128 -d E:\wheels
+pip download torch torchaudio --index-url https://download.pytorch.org/whl/cu128 -d E:\wheels
 pip download -r requirements.txt -d E:\wheels
 ```
 
