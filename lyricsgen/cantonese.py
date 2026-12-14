@@ -3,9 +3,17 @@ import re
 from pathlib import Path
 
 CJK = re.compile(r"[㐀-䶿一-鿿豈-﫿]")
-# Credit lines such as "作詞：xxx" / "曲: xxx" that often come with lyrics copied from the web.
-META = re.compile(r"(作詞|作曲|編曲|監製|填詞|主唱|演唱|歌手|詞|曲)\s*[:：]")
+# Credit lines such as "作詞：xxx" / "曲: xxx" / "編：xxx" that often come with lyrics copied from the web.
+META = re.compile(r"(作詞|作曲|編曲|填詞|監製|製作|主唱|演唱|原唱|歌手|和音|混音|錄音|詞|曲|編|監)\s*[:：]")
 SYLLABLE = re.compile(r"[a-z]+[1-6]")
+
+# Repeat notation: a block starts with a mark ("＊誰人又相信…") and is sung again
+# where a line holds only the mark, optionally with a word: "Repeat ＊", "重唱＊", "＊".
+REPEAT_MARKS = {"＊": "*", "*": "*", "＃": "#", "#": "#", "△": "△", "▲": "▲",
+                "☆": "☆", "★": "★", "※": "※"}
+REPEAT_WORD = re.compile(r"repeat|重唱|重複|重复|副歌", re.I)
+REPEAT_COUNT = re.compile(r"[x×X]\s*(\d)")
+HEADER_LINES = 8  # a title + credits header is expected within the first few lines
 
 # 0243: the four melodic pitch levels Cantonese lyricists use. Entering tones
 # (-p/-t/-k endings) are written as 1/3/6 in Jyutping, so they map correctly.
@@ -23,19 +31,62 @@ def read_text(path: Path) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
-def clean_lyrics(text: str) -> list[str]:
-    """Return lyric lines containing only Chinese characters.
+def expand_lyrics(text: str) -> list[str]:
+    """Return the lyric lines in the order they are sung, as raw text.
 
-    Drops credit lines, and drops English words, punctuation and tags such as [Chorus].
+    - Drops a title + credits header (everything up to the last credit line near the top).
+    - Drops any other credit lines.
+    - Expands repeat marks: "Repeat ＊" inserts the block that started with "＊".
     """
-    lines = []
-    for line in text.splitlines():
-        if META.search(line):
+    lines = [ln.strip() for ln in text.splitlines()]  # strip() also removes full-width spaces
+
+    # Header = at most 3 lines (title, artist...) followed by a block of credit lines.
+    head = [i for i, ln in enumerate(lines) if ln][:HEADER_LINES]
+    first = next((k for k, i in enumerate(head) if META.search(lines[i])), None)
+    if first is not None and first <= 3:
+        end = first
+        while end + 1 < len(head) and META.search(lines[head[end + 1]]):
+            end += 1
+        lines = lines[head[end] + 1:]
+
+    out, blocks, current, last_mark = [], {}, None, None
+    for ln in lines:
+        if not ln:
+            current = None  # a blank line ends a marked block
             continue
-        chars = "".join(CJK.findall(line))
-        if chars:
-            lines.append(chars)
-    return lines
+        if META.search(ln):
+            continue
+        marks = [REPEAT_MARKS[c] for c in ln if c in REPEAT_MARKS]
+        has_lyrics = bool(CJK.findall(REPEAT_WORD.sub("", ln)))
+        if not has_lyrics and (marks or REPEAT_WORD.search(ln)):
+            key = marks[0] if marks else last_mark
+            m = REPEAT_COUNT.search(ln)
+            if key in blocks:
+                out.extend(blocks[key] * (int(m.group(1)) if m else 1))
+            continue
+        if marks and ln[0] in REPEAT_MARKS:
+            current = last_mark = marks[0]
+            blocks[current] = []
+            ln = ln.lstrip("".join(REPEAT_MARKS))
+        if current:
+            blocks[current].append(ln)
+        out.append(ln)
+    return out
+
+
+def clean_lyrics(text: str) -> list[str]:
+    """Return sung phrases containing only Chinese characters.
+
+    Each line is split into phrases at spaces (including full-width "　"), which
+    mark breaks between sung phrases. English words, punctuation and tags such as [Chorus] are dropped.
+    """
+    phrases = []
+    for line in expand_lyrics(text):
+        for part in line.split():
+            chars = "".join(CJK.findall(part))
+            if chars:
+                phrases.append(chars)
+    return phrases
 
 
 def jyutping_of(text: str) -> list[str | None]:

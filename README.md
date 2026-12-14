@@ -5,15 +5,21 @@ The model learns how melody and word tones relate from songs you provide as vide
 
 ## Preparing training data
 
-1. Put each song in `data/raw/` as a pair with the **same file name**:
+1. Put each song in its own folder under `songs/`. The folder name becomes the song's ID; keep it short and use ASCII characters.
    ```
-   data/raw/海闊天空.mp4
-   data/raw/海闊天空.txt
+   songs/king_of_karaoke/陳奕迅 K歌之王 Official MV.mp4
+   songs/king_of_karaoke/lyrics.txt
    ```
-   The song can be `.mp4` (a music video is fine, only the audio is used), `.mp3`, `.m4a`, `.mkv`, `.webm`, `.mov`, `.wav`, `.flac` and so on.
-   The `.txt` file holds the lyrics, one sung line per line. Lyrics copied from the web are fine: credit lines (`作詞：…`), English words and punctuation are removed automatically.
-   **Write repeated choruses out in full.** A note like "(重複副歌)" breaks the timing.
-   The file can be saved as UTF-8 or Big5.
+   - **Song file:** any name. It can be `.mp4` (a music video is fine, only the audio is used), `.mp3`, `.m4a`, `.mkv`, `.webm`, `.mov`, `.wav`, `.flac` and so on.
+   - **Lyrics:** `lyrics.txt`, or any single `.txt` in the folder. Saved as UTF-8 or Big5.
+
+   Lyrics copied from the web work as they are:
+   - A title and credits header at the top (`曲：` `詞：` `編：` …) is removed.
+   - Repeat marks are expanded. `Repeat ＊`, `重唱＊` or a lone `＊` re-insert the block that started with `＊`, and `x2` repeats it twice. `#`, `△`, `※` and similar marks work too.
+   - Spaces inside a line (including full-width `　`) split it into separate sung phrases.
+   - English words and punctuation are dropped.
+
+   If a title line has no credit lines under it, delete the title yourself, because it can't be told apart from a lyric line.
 
 2. Run (inside the venv):
    ```bat
@@ -36,7 +42,7 @@ The model learns how melody and word tones relate from songs you provide as vide
    - Each song's **match** % is how much of its lyrics was matched to the singing. Below 50% usually means the `.txt` file doesn't match the recording.
    - The overall **agreement** score should be well above the shuffled baseline. That shows the melody follows the word tones, as it does in real Cantopop, and that the timing and pitch steps are working.
 
-`data/` is listed in `.gitignore`, so songs and lyrics are never pushed to GitHub. Use songs only for your own training, and don't redistribute them.
+`songs/` and `data/` are listed in `.gitignore`, so songs and lyrics are never pushed to GitHub. Use songs only for your own training, and don't redistribute them.
 
 Aim for at least 100–200 songs before training. More songs means better learning of how melody and tones fit.
 

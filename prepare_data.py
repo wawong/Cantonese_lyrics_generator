@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Turn songs + plain-text lyrics into per-character (char, tone, note) training data.
 
-Put each song in data/raw/ as a pair with the same name:
-    data/raw/<song>.mp4      (or .mp3 .m4a .mkv .webm .mov .wav .flac ...)
-    data/raw/<song>.txt      (plain lyrics, one line per sung line)
+Put each song in its own folder under songs/:
+    songs/<song>/<anything>.mp4   (or .mp3 .m4a .mkv .webm .mov .wav .flac ...)
+    songs/<song>/lyrics.txt       (plain lyrics; any single .txt file also works)
+The folder name is used as the song's ID.
 
 Run:
     python prepare_data.py               # all stages, all songs
@@ -24,27 +25,32 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-RAW, CACHE, OUT = ROOT / "data/raw", ROOT / "data/cache", ROOT / "data/processed"
+SONGS, CACHE, OUT = ROOT / "songs", ROOT / "data/cache", ROOT / "data/processed"
 MEDIA_EXT = (".mp4", ".m4a", ".mkv", ".webm", ".mov", ".avi", ".flv",
              ".mp3", ".aac", ".opus", ".ogg", ".wav", ".flac", ".wma")
 
 
 def find_songs(only=None):
-    songs, seen = [], set()
-    for media in sorted(RAW.iterdir()):
-        if media.suffix.lower() not in MEDIA_EXT:
+    """Return (name, media_file, lyrics_file) for each songs/<name>/ folder."""
+    songs = []
+    for d in sorted(p for p in SONGS.iterdir() if p.is_dir()):
+        if only and d.name != only:
             continue
-        if only and media.stem != only:
+        files = sorted(f for f in d.iterdir() if f.is_file())
+        media = [f for f in files if f.suffix.lower() in MEDIA_EXT]
+        txts = [f for f in files if f.suffix.lower() == ".txt"]
+        lyrics = next((f for f in txts if f.name.lower() == "lyrics.txt"),
+                      txts[0] if len(txts) == 1 else None)
+        if not media:
+            print(f"[skip] {d.name}: no audio/video file")
             continue
-        if media.stem in seen:
-            print(f"[skip] {media.name}: another file named '{media.stem}' is already used")
+        if lyrics is None:
+            print(f"[skip] {d.name}: no lyrics.txt" if not txts
+                  else f"[skip] {d.name}: several .txt files; name the lyrics one lyrics.txt")
             continue
-        lyrics = media.with_suffix(".txt")
-        if not lyrics.exists():
-            print(f"[skip] {media.name}: no {lyrics.name}")
-            continue
-        seen.add(media.stem)
-        songs.append((media.stem, media, lyrics))
+        if len(media) > 1:
+            print(f"[warn] {d.name}: several media files, using {media[0].name}")
+        songs.append((d.name, media[0], lyrics))
     return songs
 
 
@@ -180,13 +186,13 @@ def main():
     ap.add_argument("--force", action="store_true", help="redo the extract stage")
     args = ap.parse_args()
 
-    if not RAW.exists():
-        RAW.mkdir(parents=True)
-        print(f"Created {RAW}. Put <song>.mp4 (or .mp3) + <song>.txt pairs there and run again.")
+    if not SONGS.exists():
+        SONGS.mkdir(parents=True)
+        print(f"Created {SONGS}. Add one folder per song (video/audio + lyrics.txt) and run again.")
         return
     songs = find_songs(args.song)
     if not songs:
-        print(f"No songs found in {RAW}.")
+        print(f"No songs found in {SONGS}.")
         return
     print(f"{len(songs)} song(s) found.")
     if args.stage in ("all", "convert"):
