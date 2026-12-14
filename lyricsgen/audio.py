@@ -2,8 +2,7 @@
 import numpy as np
 import torch
 
-SR = 16000  # working sample rate for Whisper and torchcrepe
-HOP = 160   # 10 ms pitch frames
+from .notes import HOP, SR, note_of  # noqa: F401  (SR: Whisper/torchcrepe rate, HOP: 10 ms frames)
 
 
 def load_audio(path, sr, mono=True):
@@ -95,15 +94,3 @@ def pitch_track(vocals, device, voicing_threshold=0.5):
     midi[per < voicing_threshold] = np.nan
     return midi.astype(np.float32)
 
-
-def note_of(midi_frames, start, end, min_voiced=0.3):
-    """Median MIDI pitch over [start, end] seconds, or None if mostly unvoiced."""
-    a = int(start * SR / HOP)
-    b = max(a + 1, int(end * SR / HOP))
-    seg = midi_frames[a:b]
-    if seg.size == 0:
-        return None
-    voiced = seg[~np.isnan(seg)]
-    if voiced.size < min_voiced * seg.size:
-        return None
-    return round(float(np.median(voiced)), 2)

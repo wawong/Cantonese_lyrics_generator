@@ -11,3 +11,5 @@ models/
 *.enc.tmp
 *.part.*
 install.log
+*.bak-*
+*.enc.download

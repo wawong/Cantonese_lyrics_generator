@@ -212,26 +212,37 @@ def stage_asr(conn, names, dev, whisper_name):
 
 
 def align_song(lyrics_raw, asr, midi_frames):
-    """Pure function: lyrics + ASR + pitch frames -> (phrases, match_ratio, pitched_ratio)."""
+    """Pure function: lyrics + ASR + pitch frames -> (phrases, match_ratio, pitched_ratio).
+
+    Whisper gives rough per-character times; snap_to_notes then moves each
+    character onto the sung notes found in the pitch track, which also reveals
+    the rests between musical phrases.
+    """
     from lyricsgen.align import align
-    from lyricsgen.audio import note_of
     from lyricsgen.cantonese import clean_lyrics, jyutping_of, tone, tone_class
+    from lyricsgen.notes import note_of, snap_to_notes
 
     lines = clean_lyrics(lyrics_raw)
     lyric_jp = [jp for line in lines for jp in jyutping_of(line)]
     asr_jp = jyutping_of("".join(c for c, _, _ in asr)) if asr else []
     times, ratio = align(lyric_jp, asr_jp, [(s, e) for _, s, e in asr])
+    snapped, _ = snap_to_notes(times, midi_frames)
 
     k, phrases, pitched = 0, [], 0
     for line in lines:
         chars = []
         for ch in line:
-            jp, t = lyric_jp[k], times[k]
-            note = note_of(midi_frames, *t) if t else None
+            jp = lyric_jp[k]
+            if snapped[k]:
+                start, end, note = snapped[k]
+            elif times[k]:
+                (start, end), note = times[k], note_of(midi_frames, *times[k])
+            else:
+                start = end = note = None
             pitched += note is not None
             chars.append({"c": ch, "jp": jp, "tone": tone(jp), "cls": tone_class(jp),
-                          "start": round(t[0], 3) if t else None,
-                          "end": round(t[1], 3) if t else None, "midi": note})
+                          "start": round(start, 3) if start is not None else None,
+                          "end": round(end, 3) if end is not None else None, "midi": note})
             k += 1
         phrases.append({"text": line, "chars": chars})
     return phrases, ratio, pitched / max(1, k)
@@ -239,7 +250,7 @@ def align_song(lyrics_raw, asr, midi_frames):
 
 def stage_extract(conn, names, dev, whisper_name, force, changed):
     import numpy as np
-    from lyricsgen.audio import HOP, SR, load_audio, pitch_track
+    from lyricsgen.notes import HOP, SR
 
     for i, name in enumerate(names, 1):
         sid = db.song_id(conn, name)
@@ -258,6 +269,8 @@ def stage_extract(conn, names, dev, whisper_name, force, changed):
         if stored is not None:
             midi = np.frombuffer(stored.tobytes(), dtype=np.float32)
         elif (CACHE / name / "vocals.wav").exists():
+            from lyricsgen.audio import load_audio, pitch_track  # needs torch
+
             midi = new_pitch = pitch_track(load_audio(CACHE / name / "vocals.wav", SR), dev)
         else:
             print(f"[extract] {name}: no pitch in database and no vocals.wav; run the earlier stages")
@@ -306,20 +319,29 @@ def main():
     if not names:
         print("No songs in the database. Register some first (prepare_data.py --stage register).")
         return
-    try:
-        import torch  # noqa: F401
-    except ImportError:
-        print("PyTorch is not installed here, so the audio stages can't run. "
-              "Run them on the GPU PC (setup.bat, then python prepare_data.py).")
-        return
     print(f"{len(names)} song(s) in the database.")
 
-    if args.stage in ("all", "convert"):
+    # Songs whose Whisper output and pitch track are already stored can be
+    # (re-)extracted without the GPU; only new songs need PyTorch.
+    need_gpu = [n for n in names if not has_audio_results(conn, n)]
+    try:
+        import torch  # noqa: F401
+        have_torch = True
+    except ImportError:
+        have_torch = False
+    if need_gpu and not have_torch:
+        print(f"PyTorch is not installed here, so {len(need_gpu)} new song(s) can't be processed "
+              "(run prepare_data.py on the GPU PC). Re-extracting the others from the database.")
+        names = [n for n in names if n not in need_gpu]
+        if args.stage not in ("all", "extract") or not names:
+            return
+
+    if have_torch and args.stage in ("all", "convert"):
         stage_convert(conn, names)
-    dev = device()
-    if args.stage in ("all", "separate"):
+    dev = device() if have_torch else "cpu"
+    if have_torch and args.stage in ("all", "separate"):
         stage_separate(conn, names, dev)
-    if args.stage in ("all", "asr"):
+    if have_torch and args.stage in ("all", "asr"):
         stage_asr(conn, names, dev, args.whisper_model)
     if args.stage in ("all", "extract"):
         stage_extract(conn, names, dev, args.whisper_model, args.force, changed)

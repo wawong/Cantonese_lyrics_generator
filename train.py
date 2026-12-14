@@ -11,8 +11,11 @@ Each run:
   3. fine-tunes a LoRA adapter on --base-model (fits a 16 GB GPU);
   4. generates lyrics for held-out melodies and scores them:
        length_match        generated phrase has one character per note
-       tone_agreement      generated lyrics' 0243 contour follows the melody
-       tone_agreement_ref  the same score for the real lyrics, i.e. the target to reach;
+       tone_fit            share of neighbouring notes where the generated lyrics'
+                           0243 tones don't move against the melody (pairs across a
+                           rest don't count), the standard measure
+       tone_fit_ref        the same for the real lyrics, i.e. the target to reach
+       tone_agreement(_ref) stricter: tones move exactly with the melody;
   5. records everything in the training_runs table (see: python songdb.py runs).
 The adapter is saved to models/run_<timestamp>/ along with samples.txt and run.json.
 """
@@ -121,7 +124,7 @@ def evaluate(model, tok, examples, device):
     """Generate lyrics for each melody and score them against the melody."""
     import torch
     from lyricsgen.cantonese import CJK, jyutping_of, tone_class
-    from lyricsgen.metrics import agreement, tone_pairs
+    from lyricsgen.metrics import agreement, non_opposing, tone_pairs
 
     set_training(model, False)
     gen_pairs, ref_pairs, len_ok, samples = [], [], 0, []
@@ -133,12 +136,16 @@ def evaluate(model, tok, examples, device):
         text = tok.decode(out[0, enc["input_ids"].shape[1]:], skip_special_tokens=True).split("\n")[0]
         chars = "".join(CJK.findall(text))
         len_ok += len(chars) == len(ex["midis"])
-        gen_pairs += tone_pairs(ex["midis"], [tone_class(j) for j in jyutping_of(chars)] if chars else [])
-        ref_pairs += tone_pairs(ex["midis"], [tone_class(j) for j in jyutping_of(ex["target"])])
+        timing = (ex.get("starts"), ex.get("ends"))
+        gen_pairs += tone_pairs(ex["midis"], [tone_class(j) for j in jyutping_of(chars)] if chars else [],
+                                *timing)
+        ref_pairs += tone_pairs(ex["midis"], [tone_class(j) for j in jyutping_of(ex["target"])], *timing)
         samples.append((ex["prompt"], ex["target"], chars))
     set_training(model, True)
     return {
         "length_match": len_ok / max(1, len(examples)),
+        "tone_fit": non_opposing(gen_pairs),
+        "tone_fit_ref": non_opposing(ref_pairs),
         "tone_agreement": agreement(gen_pairs),
         "tone_agreement_ref": agreement(ref_pairs),
     }, samples

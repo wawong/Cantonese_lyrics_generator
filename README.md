@@ -75,9 +75,27 @@ The model learns how melody and word tones relate from songs you provide as vide
 
 5. Check quality with `tone_stats.py`.
    - Each song's **match** % is how much of its lyrics was matched to the singing. Below 50% usually means the `.txt` file doesn't match the recording.
-   - The overall **agreement** score should be well above the shuffled baseline. That shows the melody follows the word tones, as it does in real Cantopop, and that the timing and pitch steps are working.
+   - The overall **fit** should be clearly above the shuffled baseline shown next to it. Fit is the share of neighbouring notes where the melody and the word tones don't move in opposite directions (pairs across a rest are skipped). For example, the test song scores 83% against 72%. That shows the melody follows the word tones, as it does in real Cantopop, and that the timing and pitch steps are working.
+   - **agree** is stricter (melody and tones must move exactly the same way), so it's always lower.
+
+   **How timing works:** Whisper gives each character a rough time. `extract` then finds the actual sung notes in the pitch track and snaps each character onto them, in order. A character can be held over several notes, and several characters can share one long note. This also finds the **rests** between musical phrases, which the training prompt marks.
+   Re-running `python prepare_data.py --stage extract --force` re-times every song from the database, with no GPU needed.
 
 `songs/`, `data/`, `models/` and plain `*.db` files are listed in `.gitignore`, so the original song files, the working cache and trained models are never pushed to GitHub. Only the encrypted `lyrics.db.enc` and `audio/*.enc` are committed. Use songs only for your own training, and don't redistribute them.
+
+## Moving the database between PCs without a login
+
+When you can't push from the GPU PC (no GitHub login, no USB), send the encrypted database through tmpfiles.org. It's anonymous, and the file expires after 60 minutes:
+
+```bat
+python share_db.py
+```
+On the GPU PC, this prints a short **code**, such as `w3AyC0JwXDv1`. Then on your own PC:
+```bash
+python fetch_db.py w3AyC0JwXDv1
+git add lyrics.db.enc && git commit -m "Database from GPU PC" && git push
+```
+`fetch_db.py` checks that the download opens with your password before replacing anything, and it keeps the previous database as `lyrics.db.enc.bak-<time>`. It also accepts the whole link, even with typos, like `https//tmpfiles/org/<code>/lyrics.db.enc`.
 
 ## Encrypted database
 
@@ -157,14 +175,16 @@ Each training example is one sung phrase. The prompt gives:
 - the previous line of lyrics;
 - the number of notes;
 - each note's pitch (`音高`) and its step from the previous note (`走向`);
+- rests between musical phrases (`|`), where the tone rule doesn't apply;
 - each note's length (`時值`: short, medium or long).
 
 The model learns to write one character per note.
 
 Scores are stored in `training_runs` and listed by `python songdb.py runs`:
 - `length_match`: share of generated lines with exactly one character per note.
-- `tone_agreement`: how often the generated lyrics' 0243 tones move the same way as the melody.
-- `tone_agreement_ref`: the same score for the real lyrics, which is the target to reach.
+- `tone_fit`: how often the generated lyrics' 0243 tones don't move against the melody, skipping pairs across rests. This is the main score.
+- `tone_fit_ref`: the same score for the real lyrics, which is the target to reach.
+- `tone_agreement` / `tone_agreement_ref`: stricter versions (tones must move exactly with the melody).
 
 The adapter, `samples.txt` (real lyrics next to generated ones) and `run.json` are saved in `models/run_<timestamp>/`.
 
