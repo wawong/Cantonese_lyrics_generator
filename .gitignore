@@ -10,3 +10,4 @@ models/
 *.db-shm
 *.enc.tmp
 *.part.*
+install.log
