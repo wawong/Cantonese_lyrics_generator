@@ -42,7 +42,11 @@ else
 fi
 
 echo
-"$PY" check_gpu.py --quick
+if [ "$TORCH_CUDA" = "cpu" ]; then
+  echo "CPU-only install (TORCH_CUDA=cpu): skipping the GPU check. Data prep works, slowly; training needs a GPU."
+else
+  "$PY" check_gpu.py --quick
+fi
 echo
 echo "Setup complete. To use the environment in this shell, run:"
 echo "  source .venv/bin/activate"

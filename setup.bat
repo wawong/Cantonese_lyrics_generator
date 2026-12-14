@@ -55,8 +55,13 @@ if errorlevel 1 goto fail
 
 :check
 echo.
+if /i "%TORCH_CUDA%"=="cpu" (
+  echo CPU-only install: skipping the GPU check. Data prep works, slowly; training needs a GPU.
+  goto done
+)
 "%PY%" check_gpu.py --quick
 if errorlevel 1 exit /b 1
+:done
 echo.
 echo Setup complete. To use the environment in this window, run:
 echo   .venv\Scripts\activate
