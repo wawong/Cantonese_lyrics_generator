@@ -1,15 +1,16 @@
 # Cantonese Lyrics Generator
 
 Goal: take a melody and generate Cantonese lyrics whose word tones fit it (協音 / 0243).
-The model learns how melody and word tones relate from songs you provide as MP3s plus their plain-text lyrics.
+The model learns how melody and word tones relate from songs you provide as video/audio files (MP4, MP3, ...) plus their plain-text lyrics.
 
 ## Preparing training data
 
 1. Put each song in `data/raw/` as a pair with the **same file name**:
    ```
-   data/raw/海闊天空.mp3
+   data/raw/海闊天空.mp4
    data/raw/海闊天空.txt
    ```
+   The song can be `.mp4` (a music video is fine, only the audio is used), `.mp3`, `.m4a`, `.mkv`, `.webm`, `.mov`, `.wav`, `.flac` and so on.
    The `.txt` file holds the lyrics, one sung line per line. Lyrics copied from the web are fine: credit lines (`作詞：…`), English words and punctuation are removed automatically.
    **Write repeated choruses out in full.** A note like "(重複副歌)" breaks the timing.
    The file can be saved as UTF-8 or Big5.
@@ -19,10 +20,11 @@ The model learns how melody and word tones relate from songs you provide as MP3s
    python prepare_data.py
    python tone_stats.py
    ```
-   `prepare_data.py` runs three stages, and each one caches its results in `data/cache/`, so you can stop it and start it again:
+   `prepare_data.py` runs four stages, and each one caches its results in `data/cache/`, so you can stop it and start it again:
 
    | Stage | What it does | Approx. time per song (RTX 5080) |
    |---|---|---|
+   | `convert` | Extracts the audio to WAV with ffmpeg. ffmpeg comes from the `imageio-ffmpeg` package, so nothing extra needs installing. | ~2 s |
    | `separate` | Separates the vocals with Demucs | ~10 s |
    | `asr` | Times each sung character with Whisper large-v3 | ~30–60 s |
    | `extract` | Matches the lyrics to those timings, then gets each character's pitch with torchcrepe | ~5 s |
@@ -34,7 +36,7 @@ The model learns how melody and word tones relate from songs you provide as MP3s
    - Each song's **match** % is how much of its lyrics was matched to the singing. Below 50% usually means the `.txt` file doesn't match the recording.
    - The overall **agreement** score should be well above the shuffled baseline. That shows the melody follows the word tones, as it does in real Cantopop, and that the timing and pitch steps are working.
 
-`data/` is listed in `.gitignore`, so MP3s and lyrics are never pushed to GitHub. Use songs only for your own training, and don't redistribute them.
+`data/` is listed in `.gitignore`, so songs and lyrics are never pushed to GitHub. Use songs only for your own training, and don't redistribute them.
 
 Aim for at least 100–200 songs before training. More songs means better learning of how melody and tones fit.
 

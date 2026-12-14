@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Turn MP3 + plain-text lyrics into per-character (char, tone, note) training data.
+"""Turn songs + plain-text lyrics into per-character (char, tone, note) training data.
 
 Put each song in data/raw/ as a pair with the same name:
-    data/raw/<song>.mp3
+    data/raw/<song>.mp4      (or .mp3 .m4a .mkv .webm .mov .wav .flac ...)
     data/raw/<song>.txt      (plain lyrics, one line per sung line)
 
 Run:
@@ -12,6 +12,7 @@ Run:
 
 The stages run separately so only one big model is on the GPU at a time.
 Results are cached in data/cache/<song>/, so an interrupted run resumes where it stopped:
+    convert  : extract audio with ffmpeg        -> source.wav (deleted after separation)
     separate : Demucs vocal stem               -> vocals.wav
     asr      : Whisper char timestamps          -> asr.json
     extract  : align lyrics + per-char pitch    -> data/processed/<song>.json
@@ -24,21 +25,26 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 RAW, CACHE, OUT = ROOT / "data/raw", ROOT / "data/cache", ROOT / "data/processed"
-AUDIO_EXT = (".mp3", ".wav", ".flac", ".m4a", ".ogg")
+MEDIA_EXT = (".mp4", ".m4a", ".mkv", ".webm", ".mov", ".avi", ".flv",
+             ".mp3", ".aac", ".opus", ".ogg", ".wav", ".flac", ".wma")
 
 
 def find_songs(only=None):
-    songs = []
-    for audio in sorted(RAW.iterdir()):
-        if audio.suffix.lower() not in AUDIO_EXT:
+    songs, seen = [], set()
+    for media in sorted(RAW.iterdir()):
+        if media.suffix.lower() not in MEDIA_EXT:
             continue
-        lyrics = audio.with_suffix(".txt")
+        if only and media.stem != only:
+            continue
+        if media.stem in seen:
+            print(f"[skip] {media.name}: another file named '{media.stem}' is already used")
+            continue
+        lyrics = media.with_suffix(".txt")
         if not lyrics.exists():
-            print(f"[skip] {audio.name}: no {lyrics.name}")
+            print(f"[skip] {media.name}: no {lyrics.name}")
             continue
-        if only and audio.stem != only:
-            continue
-        songs.append((audio.stem, audio, lyrics))
+        seen.add(media.stem)
+        songs.append((media.stem, media, lyrics))
     return songs
 
 
@@ -60,19 +66,37 @@ def free_gpu():
         torch.cuda.empty_cache()
 
 
+def stage_convert(songs):
+    from lyricsgen.audio import convert_to_wav
+
+    todo = [s for s in songs
+            if not (CACHE / s[0] / "vocals.wav").exists()
+            and not (CACHE / s[0] / "source.wav").exists()]
+    for i, (name, media, _) in enumerate(todo, 1):
+        (CACHE / name).mkdir(parents=True, exist_ok=True)
+        try:
+            convert_to_wav(media, CACHE / name / "source.wav")
+            print(f"[convert {i}/{len(todo)}] {name}")
+        except RuntimeError as e:
+            print(f"[convert {i}/{len(todo)}] {name}: FAILED -- {e}")
+
+
 def stage_separate(songs, dev):
     import soundfile as sf
     from lyricsgen.audio import SR, load_demucs, separate_vocals
 
-    todo = [s for s in songs if not (CACHE / s[0] / "vocals.wav").exists()]
+    todo = [s for s in songs
+            if not (CACHE / s[0] / "vocals.wav").exists()
+            and (CACHE / s[0] / "source.wav").exists()]
     if not todo:
         return
     model = load_demucs(dev)
-    for i, (name, audio, _) in enumerate(todo, 1):
+    for i, (name, _, _) in enumerate(todo, 1):
         t = time.time()
-        (CACHE / name).mkdir(parents=True, exist_ok=True)
-        vocals = separate_vocals(model, audio, dev)
+        source = CACHE / name / "source.wav"
+        vocals = separate_vocals(model, source, dev)
         sf.write(CACHE / name / "vocals.wav", vocals, SR)
+        source.unlink()  # ~50 MB per song; only Demucs needs it
         print(f"[separate {i}/{len(todo)}] {name} ({time.time() - t:.0f}s)")
     del model
     free_gpu()
@@ -149,7 +173,8 @@ def main():
     sys.stdout.reconfigure(errors="replace")
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--stage", choices=["all", "separate", "asr", "extract"], default="all")
+    ap.add_argument("--stage", choices=["all", "convert", "separate", "asr", "extract"],
+                    default="all")
     ap.add_argument("--song", help="process only this song (file name without extension)")
     ap.add_argument("--whisper-model", default="large-v3")
     ap.add_argument("--force", action="store_true", help="redo the extract stage")
@@ -157,13 +182,15 @@ def main():
 
     if not RAW.exists():
         RAW.mkdir(parents=True)
-        print(f"Created {RAW}. Put <song>.mp3 + <song>.txt pairs there and run again.")
+        print(f"Created {RAW}. Put <song>.mp4 (or .mp3) + <song>.txt pairs there and run again.")
         return
     songs = find_songs(args.song)
     if not songs:
         print(f"No songs found in {RAW}.")
         return
     print(f"{len(songs)} song(s) found.")
+    if args.stage in ("all", "convert"):
+        stage_convert(songs)
     dev = device()
     if args.stage in ("all", "separate"):
         stage_separate(songs, dev)

@@ -7,11 +7,45 @@ HOP = 160   # 10 ms pitch frames
 
 
 def load_audio(path, sr, mono=True):
+    """Load a WAV/FLAC/MP3 file (via soundfile). Other formats go through convert_to_wav first."""
     import librosa
 
-    # librosa reads MP3 through soundfile (libsndfile >= 1.1), so ffmpeg is not needed.
     wav, _ = librosa.load(str(path), sr=sr, mono=mono)
     return wav
+
+
+# --- Conversion -----------------------------------------------------------
+def ffmpeg_exe():
+    """The ffmpeg binary bundled with imageio-ffmpeg, or a system ffmpeg on PATH."""
+    import shutil
+
+    try:
+        import imageio_ffmpeg
+
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:  # noqa: BLE001
+        exe = shutil.which("ffmpeg")
+        if exe:
+            return exe
+        raise RuntimeError("ffmpeg not found. Run: pip install imageio-ffmpeg")
+
+
+def convert_to_wav(src, dst, sr=44100):
+    """Extract the audio track of any audio/video file (mp4, m4a, mkv, ...) to stereo WAV."""
+    import subprocess
+    from pathlib import Path
+
+    dst = Path(dst)
+    tmp = dst.with_name(dst.stem + ".part.wav")  # rename at the end so a crash leaves no half file
+    r = subprocess.run(
+        [ffmpeg_exe(), "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+         "-i", str(src), "-vn", "-ac", "2", "-ar", str(sr), "-c:a", "pcm_s16le", str(tmp)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    if r.returncode != 0:
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError(f"ffmpeg failed on {src}: {r.stderr.strip()[-500:]}")
+    tmp.replace(dst)
 
 
 # --- Demucs ---------------------------------------------------------------

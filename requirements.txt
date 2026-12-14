@@ -5,6 +5,7 @@
 # CPU-only builds from PyPI.
 
 # Data preparation (prepare_data.py)
+imageio-ffmpeg  # bundled ffmpeg binary: extracts audio from mp4/m4a/mkv, no system install
 demucs          # vocal separation
 openai-whisper  # Cantonese speech recognition with timestamps
 torchcrepe      # singing pitch tracking
