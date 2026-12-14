@@ -8,6 +8,9 @@
     python songdb.py people [--role lyricist]
     python songdb.py person 林夕                              # every song credited to someone
     python songdb.py runs                                     # training history
+    python songdb.py forget-password                          # do this before leaving a shared PC
+    python songdb.py change-password
+    python songdb.py import-plain data/lyrics.db              # move an unencrypted db into lyrics.db.enc
 
 Several names for one role are separated by / or 、  e.g. composer=甲/乙
 Add --db PATH (or set LYRICS_DB) to use a database outside the default data/lyrics.db.
@@ -126,6 +129,54 @@ def cmd_runs(conn, args):
             print(f"     notes: {r['notes']}")
 
 
+def _need_encrypted(path):
+    if not db.is_encrypted(path):
+        sys.exit(f"{path} is not an encrypted database (.enc).")
+
+
+def cmd_forget_password(args):
+    from lyricsgen import vault
+
+    path = db.resolve(args.db)
+    _need_encrypted(path)
+    if not path.exists():
+        sys.exit(f"{path} does not exist.")
+    salt = vault.parse_header(path.read_bytes())[0]
+    print("Forgotten." if vault.forget_key(salt) else "No remembered password on this computer.")
+
+
+def cmd_change_password(args):
+    from lyricsgen import vault
+
+    path = db.resolve(args.db)
+    _need_encrypted(path)
+    conn = db.connect(path)  # asks for the current password
+    salt, key = conn.change_password(vault.ask_new_password())
+    print(f"Password changed; {path.name} re-encrypted. Commit it to publish the change.")
+    print("Note: older versions in git history still open with the OLD password.")
+    vault.maybe_remember(salt, key)
+
+
+def cmd_import_plain(args):
+    import sqlite3
+    from lyricsgen import vault
+
+    src = db.resolve(args.source)
+    dst = db.resolve(args.db)
+    _need_encrypted(dst)
+    if not src.exists():
+        sys.exit(f"{src} does not exist.")
+    if dst.exists():
+        sys.exit(f"{dst} already exists; move it away first if you really want to replace it.")
+    plain = sqlite3.connect(str(src))
+    data = plain.serialize()
+    plain.close()
+    conn = vault.open_encrypted(dst, initial=data)
+    n = conn.execute("SELECT COUNT(*) FROM songs").fetchone()[0]
+    print(f"Imported {n} song(s) from {src} into {dst}.")
+    print(f"You can now delete the unencrypted {src}.")
+
+
 def main():
     sys.stdout.reconfigure(errors="replace")
     ap = argparse.ArgumentParser(description=__doc__,
@@ -144,8 +195,16 @@ def main():
     p = sub.add_parser("person")
     p.add_argument("name")
     sub.add_parser("runs")
+    sub.add_parser("forget-password", help="remove the remembered password from this computer")
+    sub.add_parser("change-password", help="re-encrypt the database with a new password")
+    p = sub.add_parser("import-plain", help="copy an unencrypted .db into a new encrypted database")
+    p.add_argument("source", help="the unencrypted SQLite file, e.g. data/lyrics.db")
     args = ap.parse_args()
 
+    special = {"forget-password": cmd_forget_password, "change-password": cmd_change_password,
+               "import-plain": cmd_import_plain}
+    if args.cmd in special:
+        return special[args.cmd](args)
     conn = db.connect(args.db)
     {"list": cmd_list, "show": cmd_show, "set": cmd_set, "people": cmd_people,
      "person": cmd_person, "runs": cmd_runs}[args.cmd](conn, args)

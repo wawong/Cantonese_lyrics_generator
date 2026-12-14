@@ -30,12 +30,11 @@ The model learns how melody and word tones relate from songs you provide as vide
    Keys: `title`, `singer`, `composer`, `lyricist`, `arranger`, `producer`, `album`, `year`, `notes`. Chinese labels such as `主唱` `曲` `詞` `專輯` also work.
    For several names in one role, separate them with `/` or `、`.
 
-2. The database is a single SQLite file, `data/lyrics.db` inside the repo folder by default. Git ignores it.
-   **Relative paths always count from the repo folder**, not from the directory you run the command in. For example, this puts it in a folder next to the repo:
-   ```bat
-   set LYRICS_DB=..\lyrics_data\lyrics.db
-   ```
-   On Linux use `export LYRICS_DB=...`. You can also pass `--db PATH` to any script, which overrides `LYRICS_DB`. Absolute paths such as `E:\lyrics\lyrics.db` work too.
+2. The database is **`lyrics.db.enc`** in the repo folder. It's encrypted with your password and committed to GitHub; see [Encrypted database](#encrypted-database).
+   The first run asks you to choose a password. After that, each run asks for it unless you let a computer remember it.
+   To use a different file, pass `--db PATH` or set `LYRICS_DB`.
+   - **Relative paths count from the repo folder**, not from the directory you run the command in.
+   - A path ending in `.enc` is encrypted; any other path, such as `data/lyrics.db`, is a plain SQLite file.
 
 3. Run (inside the venv):
    ```bat
@@ -61,7 +60,42 @@ The model learns how melody and word tones relate from songs you provide as vide
    - Each song's **match** % is how much of its lyrics was matched to the singing. Below 50% usually means the `.txt` file doesn't match the recording.
    - The overall **agreement** score should be well above the shuffled baseline. That shows the melody follows the word tones, as it does in real Cantopop, and that the timing and pitch steps are working.
 
-`songs/`, `data/`, `models/` and `*.db` are listed in `.gitignore`, so songs, lyrics, the database and trained models are never pushed to GitHub. Use songs only for your own training, and don't redistribute them.
+`songs/`, `data/`, `models/` and plain `*.db` files are listed in `.gitignore`, so songs, the working cache and trained models are never pushed to GitHub. Only the encrypted `lyrics.db.enc` is committed. Use songs only for your own training, and don't redistribute them.
+
+## Encrypted database
+
+`lyrics.db.enc` is safe to commit to this public repo. Without the password, nothing in it can be read: not the lyrics, the credits, or even the song names.
+
+**How it works**
+- The SQLite database is compressed, then encrypted with **AES-256-GCM**. The key is made from your password with **scrypt** (about 0.5 s per unlock), so each password guess is slow for an attacker too.
+- Any change to the file is detected; a damaged or tampered file won't open.
+- The database is decrypted **into memory only**; a readable copy is never written to disk.
+- Every save re-encrypts the whole file. A run that changes nothing leaves the file byte-for-byte identical, so Git shows no change.
+
+**Remembering the password**
+After you enter the password correctly, you're asked whether to remember it on that computer. What's stored is the derived key, not the password itself:
+- in Windows Credential Manager (or the OS keychain on Mac and Linux);
+- otherwise in `~/.cantonese_lyrics/keys.json`.
+
+**On a shared PC such as a game room, answer no,** or run `python songdb.py forget-password` before you leave. Anyone using that Windows account could otherwise open the database until the PC resets.
+
+For scripts with no terminal to type into, you can set the `LYRICS_DB_PASSWORD` environment variable instead.
+
+**Commands**
+```bat
+python songdb.py forget-password      # remove the remembered key from this computer
+python songdb.py change-password      # re-encrypt with a new password
+python songdb.py import-plain data/lyrics.db   # move an unencrypted database into lyrics.db.enc
+```
+
+**Things to know**
+- **Choose a strong password**: at least 12 characters, ideally 4–5 random words. Anyone can download the file and try passwords offline, as many times as they like. scrypt slows each guess down, but a weak password will still fall.
+- **There's no recovery.** If you forget the password, the data is gone. Keep it in a password manager.
+- **Git history keeps every version.** `change-password` protects only future commits; old versions still open with the old password. If a password leaks, assume everything committed under it is readable.
+- **The repo grows by the whole file on every commit,** because encrypted files can't be stored as small differences. Commit `lyrics.db.enc` at milestones, not after every run.
+- **Size:** about 45 KB per song compressed, or roughly 10–15 MB for 200 songs; most of it is the pitch track. GitHub warns about files over 50 MB and rejects files over 100 MB.
+- **Edit on one computer at a time.** If two computers both change the file, Git can't merge it, and you'll have to keep one version.
+- Requires Python 3.11 or newer.
 
 ## The database
 

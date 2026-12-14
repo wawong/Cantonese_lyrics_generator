@@ -17,7 +17,7 @@ set "PY=.venv\Scripts\python.exe"
 
 where python >nul 2>nul
 if errorlevel 1 (
-  echo [ERROR] Python not found on PATH. Install Python 3.10+ from python.org.
+  echo [ERROR] Python not found on PATH. Install Python 3.11+ from python.org.
   exit /b 1
 )
 

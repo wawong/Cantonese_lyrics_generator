@@ -16,7 +16,7 @@ WHEELS="${1:-}"
 PY=.venv/bin/python
 
 if ! command -v "$PYTHON" >/dev/null 2>&1; then
-  echo "[ERROR] $PYTHON not found. Install Python 3.10+." >&2
+  echo "[ERROR] $PYTHON not found. Install Python 3.11+." >&2
   exit 1
 fi
 

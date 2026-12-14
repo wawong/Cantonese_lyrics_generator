@@ -17,3 +17,7 @@ numpy
 # Training (train.py)
 transformers
 peft
+
+# Encrypted database (lyrics.db.enc)
+cryptography    # AES-256-GCM
+keyring         # remembers the key in Windows Credential Manager / OS keychain

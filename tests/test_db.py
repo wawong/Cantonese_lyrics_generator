@@ -115,7 +115,7 @@ class DbPathTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("LYRICS_DB", None)
-            self.assertEqual(db.resolve(), root / "data" / "lyrics.db")
+            self.assertEqual(db.resolve(), root / "lyrics.db.enc")
             self.assertEqual(db.resolve("x/my.db"), root / "x" / "my.db")
             self.assertEqual(db.resolve("../outside/my.db"), root.parent / "outside" / "my.db")
             os.environ["LYRICS_DB"] = "../env/lyrics.db"

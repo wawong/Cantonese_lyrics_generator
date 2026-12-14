@@ -8,3 +8,4 @@ models/
 *.db-journal
 *.db-wal
 *.db-shm
+*.enc.tmp

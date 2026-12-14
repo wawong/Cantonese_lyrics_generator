@@ -1,10 +1,12 @@
 """SQLite store for songs, credits, aligned notes and training runs.
 
-The database file is not part of the repo. Its location is set by (in order):
+The database location is set by (in order):
   1. a --db command-line option,
   2. the LYRICS_DB environment variable,
-  3. data/lyrics.db (git-ignored).
+  3. lyrics.db.enc in the repo folder (encrypted, committed).
 Relative paths are always taken from the repo folder, whatever the current directory.
+A path ending in .enc is password-encrypted (see vault.py); any other path is a
+plain SQLite file.
 Uses only the standard library.
 """
 import json
@@ -98,9 +100,12 @@ CREATE INDEX IF NOT EXISTS idx_phrases_song ON phrases(song_id);
 """
 
 
+DEFAULT_DB = "lyrics.db.enc"   # encrypted, committed to the repo
+
+
 def resolve(path=None) -> Path:
     """The database path. Relative paths are taken from the repo folder, not the current directory."""
-    p = Path(path or os.environ.get("LYRICS_DB") or "data/lyrics.db").expanduser()
+    p = Path(path or os.environ.get("LYRICS_DB") or DEFAULT_DB).expanduser()
     return p if p.is_absolute() else (ROOT / p).resolve()
 
 
@@ -108,22 +113,36 @@ def default_path() -> Path:
     return resolve()
 
 
-def connect(path=None) -> sqlite3.Connection:
-    if str(path) == ":memory:":
-        conn = sqlite3.connect(":memory:")
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
-        conn.executescript(SCHEMA)
-        return conn
-    path = resolve(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path))
+def is_encrypted(path) -> bool:
+    return Path(path).suffix == ".enc"
+
+
+def _init(conn):
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
     if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        conn.commit()
     return conn
+
+
+def connect(path=None) -> sqlite3.Connection:
+    """Open the database. A path ending in .enc is password-encrypted (see vault.py).
+
+    Encrypted databases live in memory; every conn.commit() re-encrypts them to disk.
+    """
+    if str(path) == ":memory:":
+        return _init(sqlite3.connect(":memory:"))
+    path = resolve(path)
+    if is_encrypted(path):
+        from .vault import open_encrypted
+
+        conn = _init(open_encrypted(path))
+        conn.save()  # persists the schema of a new database; a no-op otherwise
+        return conn
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return _init(sqlite3.connect(str(path)))
 
 
 # --- songs & credits -------------------------------------------------------
@@ -140,12 +159,15 @@ def upsert_song(conn, slug, **fields) -> int:
     bad = set(fields) - set(SONG_FIELDS)
     if bad:
         raise ValueError(f"unknown song field(s): {', '.join(sorted(bad))}")
-    sid = song_id(conn, slug)
-    if sid is None:
+    row = conn.execute("SELECT * FROM songs WHERE slug = ?", (slug,)).fetchone()
+    if row is None:
         cols = ["slug", *fields]
         conn.execute(f"INSERT INTO songs ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
                      (slug, *fields.values()))
         return song_id(conn, slug)
+    sid = row["id"]
+    # Only write real changes, so an unchanged encrypted database is not rewritten.
+    fields = {k: v for k, v in fields.items() if row[k] != v}
     if fields:
         sets = ", ".join(f"{k} = ?" for k in fields)
         conn.execute(f"UPDATE songs SET {sets}, updated_at = datetime('now') WHERE id = ?",
@@ -163,8 +185,10 @@ def set_credits(conn, sid, role, names, only_if_empty=False):
     """Replace the people credited for one role. only_if_empty keeps existing credits."""
     if role not in ROLES:
         raise ValueError(f"role must be one of {ROLES}")
-    if only_if_empty and conn.execute(
-            "SELECT 1 FROM credits WHERE song_id = ? AND role = ?", (sid, role)).fetchone():
+    current = [r["name"] for r in conn.execute(
+        """SELECT p.name FROM credits c JOIN people p ON p.id = c.person_id
+           WHERE c.song_id = ? AND c.role = ? ORDER BY c.ord""", (sid, role))]
+    if (only_if_empty and current) or current == [n.strip() for n in names if n.strip()]:
         return
     conn.execute("DELETE FROM credits WHERE song_id = ? AND role = ?", (sid, role))
     for i, name in enumerate(n for n in names if n.strip()):
