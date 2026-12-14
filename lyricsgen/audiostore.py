@@ -19,13 +19,18 @@ AUDIO_DIR = "audio"
 def pack(conn, slug, media: Path, root: Path) -> tuple[str, int]:
     """Encrypt a song's audio into audio/<slug>.enc and record it. Returns (path, bytes)."""
     media = Path(media)
-    if media.suffix.lower() in VIDEO_EXT:
-        with tempfile.TemporaryDirectory() as td:
-            tmp = Path(td) / "audio.mka"
-            extract_audio_track(media, tmp)
-            data, ext = tmp.read_bytes(), ".mka"
-    else:
-        data, ext = media.read_bytes(), media.suffix.lower()
+    data, ext = None, media.suffix.lower()
+    if ext in VIDEO_EXT:
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                tmp = Path(td) / "audio.mka"
+                extract_audio_track(media, tmp)
+                data, ext = tmp.read_bytes(), ".mka"
+        except RuntimeError as e:  # no ffmpeg here: keep the whole video; the GPU PC decodes it
+            print(f"[register] {slug}: storing the whole video ({e.args[0].splitlines()[0]})")
+            data, ext = None, media.suffix.lower()
+    if data is None:
+        data = media.read_bytes()
 
     rel = f"{AUDIO_DIR}/{slug}.enc"
     out = root / rel
