@@ -1,31 +1,39 @@
 #!/usr/bin/env python3
-"""Turn songs + plain-text lyrics into per-character (char, tone, note) training data.
+"""Turn songs + plain-text lyrics into per-character (char, tone, note) data in the database.
 
 Put each song in its own folder under songs/:
     songs/<song>/<anything>.mp4   (or .mp3 .m4a .mkv .webm .mov .wav .flac ...)
     songs/<song>/lyrics.txt       (plain lyrics; any single .txt file also works)
+    songs/<song>/info.txt         (optional: singer, album, year ... see README)
 The folder name is used as the song's ID.
 
 Run:
-    python prepare_data.py               # all stages, all songs
-    python prepare_data.py --stage asr   # just one stage
-    python prepare_data.py --song "<song>"
+    python prepare_data.py                      # all stages, all songs
+    python prepare_data.py --stage asr          # just one stage
+    python prepare_data.py --song king_of_karaoke
+    python prepare_data.py --db D:/lyrics.db    # or set LYRICS_DB
 
-The stages run separately so only one big model is on the GPU at a time.
-Results are cached in data/cache/<song>/, so an interrupted run resumes where it stopped:
-    convert  : extract audio with ffmpeg        -> source.wav (deleted after separation)
-    separate : Demucs vocal stem               -> vocals.wav
-    asr      : Whisper char timestamps          -> asr.json
-    extract  : align lyrics + per-char pitch    -> data/processed/<song>.json
+Stages (each skips work already done, so an interrupted run resumes):
+    register : song, lyrics and credits          -> database
+    convert  : extract audio with ffmpeg         -> data/cache/<song>/source.wav (temporary)
+    separate : Demucs vocal stem                -> data/cache/<song>/vocals.wav
+    asr      : Whisper char timestamps           -> data/cache/<song>/asr.json
+    extract  : pitch track + align lyrics        -> database
+The database keeps the Whisper output and the pitch track, so data/cache/ can be
+deleted once a song is extracted. Editing a lyrics.txt re-aligns that song
+from the database without the GPU.
 """
 import argparse
+import hashlib
 import json
 import sys
 import time
 from pathlib import Path
 
+from lyricsgen import db
+
 ROOT = Path(__file__).resolve().parent
-SONGS, CACHE, OUT = ROOT / "songs", ROOT / "data/cache", ROOT / "data/processed"
+SONGS, CACHE = ROOT / "songs", ROOT / "data/cache"
 MEDIA_EXT = (".mp4", ".m4a", ".mkv", ".webm", ".mov", ".avi", ".flv",
              ".mp3", ".aac", ".opus", ".ogg", ".wav", ".flac", ".wma")
 
@@ -38,7 +46,7 @@ def find_songs(only=None):
             continue
         files = sorted(f for f in d.iterdir() if f.is_file())
         media = [f for f in files if f.suffix.lower() in MEDIA_EXT]
-        txts = [f for f in files if f.suffix.lower() == ".txt"]
+        txts = [f for f in files if f.suffix.lower() == ".txt" and f.name.lower() != "info.txt"]
         lyrics = next((f for f in txts if f.name.lower() == "lyrics.txt"),
                       txts[0] if len(txts) == 1 else None)
         if not media:
@@ -52,6 +60,14 @@ def find_songs(only=None):
             print(f"[warn] {d.name}: several media files, using {media[0].name}")
         songs.append((d.name, media[0], lyrics))
     return songs
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def device():
@@ -72,11 +88,55 @@ def free_gpu():
         torch.cuda.empty_cache()
 
 
-def stage_convert(songs):
+def has_audio_results(conn, name):
+    """True if the database already holds this song's Whisper output and pitch track."""
+    sid = db.song_id(conn, name)
+    row = sid and conn.execute(
+        "SELECT asr_json IS NOT NULL AND pitch_f32 IS NOT NULL AS ok FROM alignments WHERE song_id = ?",
+        (sid,)).fetchone()
+    return bool(row and row["ok"])
+
+
+# --- stages ----------------------------------------------------------------
+def stage_register(conn, songs):
+    """Store song, lyrics and credits. Returns the names whose lyrics changed."""
+    from lyricsgen.cantonese import parse_header, parse_info, read_text
+
+    changed = set()
+    for name, media, lyrics in songs:
+        raw = read_text(lyrics)
+        title, header_credits = parse_header(raw)
+        info_file = lyrics.parent / "info.txt"
+        fields, info_credits = parse_info(read_text(info_file)) if info_file.exists() else ({}, {})
+
+        old = conn.execute("SELECT id, lyrics_raw, source_file, title FROM songs WHERE slug = ?",
+                           (name,)).fetchone()
+        update = {"lyrics_raw": raw, **fields}
+        if not old or old["source_file"] != media.name:
+            update.update(source_file=media.name, source_sha256=sha256(media))
+        if "title" not in update and not (old and old["title"]):
+            update["title"] = title or name
+        sid = db.upsert_song(conn, name, **update)
+        if old and old["lyrics_raw"] != raw:
+            changed.add(name)
+
+        for role, names in info_credits.items():       # info.txt wins
+            db.set_credits(conn, sid, role, names)
+        for role, names in header_credits.items():     # header only fills gaps
+            db.set_credits(conn, sid, role, names, only_if_empty=True)
+        conn.commit()
+    print(f"[register] {len(songs)} song(s) registered")
+    if changed:
+        print(f"[register] lyrics changed, will re-align: {', '.join(sorted(changed))}")
+    return changed
+
+
+def stage_convert(conn, songs):
     from lyricsgen.audio import convert_to_wav
 
     todo = [s for s in songs
-            if not (CACHE / s[0] / "vocals.wav").exists()
+            if not has_audio_results(conn, s[0])
+            and not (CACHE / s[0] / "vocals.wav").exists()
             and not (CACHE / s[0] / "source.wav").exists()]
     for i, (name, media, _) in enumerate(todo, 1):
         (CACHE / name).mkdir(parents=True, exist_ok=True)
@@ -87,12 +147,13 @@ def stage_convert(songs):
             print(f"[convert {i}/{len(todo)}] {name}: FAILED -- {e}")
 
 
-def stage_separate(songs, dev):
+def stage_separate(conn, songs, dev):
     import soundfile as sf
     from lyricsgen.audio import SR, load_demucs, separate_vocals
 
     todo = [s for s in songs
-            if not (CACHE / s[0] / "vocals.wav").exists()
+            if not has_audio_results(conn, s[0])
+            and not (CACHE / s[0] / "vocals.wav").exists()
             and (CACHE / s[0] / "source.wav").exists()]
     if not todo:
         return
@@ -108,12 +169,14 @@ def stage_separate(songs, dev):
     free_gpu()
 
 
-def stage_asr(songs, dev, whisper_name):
+def stage_asr(conn, songs, dev, whisper_name):
     from lyricsgen.audio import SR, load_audio, load_whisper, transcribe
     from lyricsgen.cantonese import clean_lyrics, read_text
 
     todo = [s for s in songs
-            if (CACHE / s[0] / "vocals.wav").exists() and not (CACHE / s[0] / "asr.json").exists()]
+            if not has_audio_results(conn, s[0])
+            and (CACHE / s[0] / "vocals.wav").exists()
+            and not (CACHE / s[0] / "asr.json").exists()]
     if not todo:
         return
     model = load_whisper(whisper_name, dev)
@@ -129,49 +192,70 @@ def stage_asr(songs, dev, whisper_name):
     free_gpu()
 
 
-def stage_extract(songs, dev, force):
+def align_song(lyrics_raw, asr, midi_frames):
+    """Pure function: lyrics + ASR + pitch frames -> (phrases, match_ratio, pitched_ratio)."""
     from lyricsgen.align import align
-    from lyricsgen.audio import SR, load_audio, note_of, pitch_track
-    from lyricsgen.cantonese import clean_lyrics, jyutping_of, read_text, tone, tone_class
+    from lyricsgen.audio import note_of
+    from lyricsgen.cantonese import clean_lyrics, jyutping_of, tone, tone_class
 
-    OUT.mkdir(parents=True, exist_ok=True)
-    for i, (name, _, lyrics) in enumerate(songs, 1):
-        out = OUT / f"{name}.json"
-        asr_file = CACHE / name / "asr.json"
-        if not asr_file.exists() or (out.exists() and not force):
+    lines = clean_lyrics(lyrics_raw)
+    lyric_jp = [jp for line in lines for jp in jyutping_of(line)]
+    asr_jp = jyutping_of("".join(c for c, _, _ in asr)) if asr else []
+    times, ratio = align(lyric_jp, asr_jp, [(s, e) for _, s, e in asr])
+
+    k, phrases, pitched = 0, [], 0
+    for line in lines:
+        chars = []
+        for ch in line:
+            jp, t = lyric_jp[k], times[k]
+            note = note_of(midi_frames, *t) if t else None
+            pitched += note is not None
+            chars.append({"c": ch, "jp": jp, "tone": tone(jp), "cls": tone_class(jp),
+                          "start": round(t[0], 3) if t else None,
+                          "end": round(t[1], 3) if t else None, "midi": note})
+            k += 1
+        phrases.append({"text": line, "chars": chars})
+    return phrases, ratio, pitched / max(1, k)
+
+
+def stage_extract(conn, songs, dev, whisper_name, force, changed):
+    import numpy as np
+    from lyricsgen.audio import HOP, SR, load_audio, pitch_track
+
+    for i, (name, _, _) in enumerate(songs, 1):
+        sid = db.song_id(conn, name)
+        done = conn.execute("SELECT 1 FROM phrases WHERE song_id = ? LIMIT 1", (sid,)).fetchone()
+        if done and not force and name not in changed:
             continue
-        lines = clean_lyrics(read_text(lyrics))
-        flat = "".join(lines)
-        lyric_jp = [jp for line in lines for jp in jyutping_of(line)]
-        asr = json.loads(asr_file.read_text(encoding="utf-8"))
-        asr_jp = jyutping_of("".join(c for c, _, _ in asr)) if asr else []
-        times, ratio = align(lyric_jp, asr_jp, [(s, e) for _, s, e in asr])
 
-        midi = pitch_track(load_audio(CACHE / name / "vocals.wav", SR), dev)
-        k, out_lines, voiced = 0, [], 0
-        for line in lines:
-            chars = []
-            for ch in line:
-                jp, t = lyric_jp[k], times[k]
-                note = note_of(midi, *t) if t else None
-                voiced += note is not None
-                chars.append({
-                    "c": ch, "jp": jp, "tone": tone(jp), "cls": tone_class(jp),
-                    "start": round(t[0], 3) if t else None,
-                    "end": round(t[1], 3) if t else None,
-                    "midi": note,
-                })
-                k += 1
-            out_lines.append({"text": line, "chars": chars})
-        out.write_text(json.dumps({
-            "song": name,
-            "match_ratio": round(ratio, 3),
-            "pitched_ratio": round(voiced / max(1, len(flat)), 3),
-            "lines": out_lines,
-        }, ensure_ascii=False, indent=1), encoding="utf-8")
+        asr_file = CACHE / name / "asr.json"
+        asr = (json.loads(asr_file.read_text(encoding="utf-8")) if asr_file.exists()
+               else db.load_asr(conn, sid))
+        if asr is None:
+            continue  # not through the asr stage yet
+
+        new_pitch = None
+        stored = db.load_pitch(conn, sid)
+        if stored is not None:
+            midi = np.frombuffer(stored.tobytes(), dtype=np.float32)
+        elif (CACHE / name / "vocals.wav").exists():
+            midi = new_pitch = pitch_track(load_audio(CACHE / name / "vocals.wav", SR), dev)
+        else:
+            print(f"[extract] {name}: no pitch in database and no vocals.wav; run the earlier stages")
+            continue
+
+        raw = conn.execute("SELECT lyrics_raw FROM songs WHERE id = ?", (sid,)).fetchone()[0]
+        phrases, ratio, pitched = align_song(raw, asr, midi)
+        db.save_alignment(conn, sid, phrases, round(ratio, 3), round(pitched, 3),
+                          whisper_model=whisper_name if asr_file.exists() else None,
+                          asr=asr if asr_file.exists() else None,
+                          pitch=new_pitch)
+        db.upsert_song(conn, name, duration_s=round(len(midi) * HOP / SR, 1))
+        conn.commit()
+        n = sum(len(p["chars"]) for p in phrases)
         flag = "" if ratio >= 0.5 else "  <-- low match: check the lyrics file"
         print(f"[extract {i}/{len(songs)}] {name}: matched {ratio:.0%}, "
-              f"pitched {voiced}/{len(flat)} chars{flag}")
+              f"pitched {pitched:.0%} of {n} chars{flag}")
 
 
 def main():
@@ -179,9 +263,10 @@ def main():
     sys.stdout.reconfigure(errors="replace")
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--stage", choices=["all", "convert", "separate", "asr", "extract"],
+    ap.add_argument("--stage", choices=["all", "register", "convert", "separate", "asr", "extract"],
                     default="all")
-    ap.add_argument("--song", help="process only this song (file name without extension)")
+    ap.add_argument("--song", help="process only this song (its folder name)")
+    ap.add_argument("--db", help="database file (default: $LYRICS_DB or data/lyrics.db)")
     ap.add_argument("--whisper-model", default="large-v3")
     ap.add_argument("--force", action="store_true", help="redo the extract stage")
     args = ap.parse_args()
@@ -194,16 +279,21 @@ def main():
     if not songs:
         print(f"No songs found in {SONGS}.")
         return
-    print(f"{len(songs)} song(s) found.")
+    conn = db.connect(args.db)
+    print(f"{len(songs)} song(s) found. Database: {args.db or db.default_path()}")
+
+    changed = stage_register(conn, songs)
+    if args.stage == "register":
+        return
     if args.stage in ("all", "convert"):
-        stage_convert(songs)
+        stage_convert(conn, songs)
     dev = device()
     if args.stage in ("all", "separate"):
-        stage_separate(songs, dev)
+        stage_separate(conn, songs, dev)
     if args.stage in ("all", "asr"):
-        stage_asr(songs, dev, args.whisper_model)
+        stage_asr(conn, songs, dev, args.whisper_model)
     if args.stage in ("all", "extract"):
-        stage_extract(songs, dev, args.force)
+        stage_extract(conn, songs, dev, args.whisper_model, args.force, changed)
 
 
 if __name__ == "__main__":

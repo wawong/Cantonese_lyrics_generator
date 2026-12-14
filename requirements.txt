@@ -13,3 +13,7 @@ librosa         # audio loading / resampling (reads MP3 without ffmpeg)
 soundfile
 pycantonese     # Jyutping / tones
 numpy
+
+# Training (train.py)
+transformers
+peft

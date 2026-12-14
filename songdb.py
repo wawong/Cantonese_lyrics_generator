@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Browse and edit the song database.
+
+    python songdb.py list
+    python songdb.py show king_of_karaoke
+    python songdb.py set king_of_karaoke singer=陳奕迅 album="Shall We Dance? Shall We Talk!" year=2000
+    python songdb.py set king_of_karaoke excluded=1          # leave out of training
+    python songdb.py people [--role lyricist]
+    python songdb.py person 林夕                              # every song credited to someone
+    python songdb.py runs                                     # training history
+
+Several names for one role are separated by / or 、  e.g. composer=甲/乙
+Add --db PATH (or set LYRICS_DB) to use a database outside the default data/lyrics.db.
+"""
+import argparse
+import json
+import sys
+
+from lyricsgen import db
+
+
+def fmt_credits(c):
+    return "; ".join(f"{r}: {'/'.join(n)}" for r, n in c.items() if n) or "-"
+
+
+def cmd_list(conn, args):
+    rows = conn.execute("""
+        SELECT s.id, s.slug, s.title, s.year, s.excluded, a.match_ratio,
+               (SELECT COUNT(*) FROM phrases p WHERE p.song_id = s.id) AS n_phrases,
+               (SELECT group_concat(p.name, '/') FROM credits c JOIN people p ON p.id = c.person_id
+                 WHERE c.song_id = s.id AND c.role = 'singer') AS singers
+        FROM songs s LEFT JOIN alignments a ON a.song_id = s.id ORDER BY s.slug""").fetchall()
+    if not rows:
+        print("Database is empty.")
+        return
+    print(f"{'slug':24s} {'title':14s} {'singer':12s} {'year':>4s} {'match':>5s} {'phr':>4s}")
+    for r in rows:
+        match = f"{r['match_ratio']:.0%}" if r["match_ratio"] is not None else "-"
+        print(f"{r['slug'][:24]:24s} {(r['title'] or '')[:14]:14s} {(r['singers'] or '-')[:12]:12s} "
+              f"{r['year'] or '':>4} {match:>5s} {r['n_phrases']:4d}"
+              + ("  [excluded]" if r["excluded"] else ""))
+    print(f"\n{len(rows)} song(s)")
+
+
+def cmd_show(conn, args):
+    s = conn.execute("SELECT * FROM songs WHERE slug = ?", (args.slug,)).fetchone()
+    if not s:
+        sys.exit(f"No song '{args.slug}'.")
+    a = conn.execute("SELECT match_ratio, pitched_ratio, whisper_model, processed_at "
+                     "FROM alignments WHERE song_id = ?", (s["id"],)).fetchone()
+    for k in ("slug", "title", "album", "year", "duration_s", "source_file", "source_sha256",
+              "excluded", "notes", "added_at", "updated_at"):
+        if s[k] is not None:
+            print(f"{k:14s} {s[k]}")
+    for role, names in db.credits_of(conn, s["id"]).items():
+        if names:
+            print(f"{role:14s} {' / '.join(names)}")
+    if a:
+        print(f"{'match':14s} {a['match_ratio']:.0%}  (pitched {a['pitched_ratio']:.0%}, "
+              f"{a['whisper_model'] or '?'}, {a['processed_at']})")
+    if args.phrases:
+        for text, syl in db.song_phrases(conn, s["id"]):
+            notes = " ".join(f"{r['midi']:.0f}" if r["midi"] is not None else "?" for r in syl)
+            tones = "".join(str(r["tone_class"]) if r["tone_class"] is not None else "?" for r in syl)
+            print(f"  {text}\n    0243 {tones}   midi {notes}")
+
+
+def cmd_set(conn, args):
+    from lyricsgen.cantonese import split_names
+
+    sid = db.song_id(conn, args.slug)
+    if sid is None:
+        sys.exit(f"No song '{args.slug}'. Run prepare_data.py first so it is registered.")
+    fields = {}
+    for kv in args.pairs:
+        if "=" not in kv:
+            sys.exit(f"Expected key=value, got '{kv}'")
+        k, v = kv.split("=", 1)
+        k = k.strip().lower()
+        if k in db.ROLES:
+            db.set_credits(conn, sid, k, split_names(v))
+        elif k in ("title", "album", "notes"):
+            fields[k] = v or None
+        elif k in ("year", "excluded"):
+            fields[k] = int(v) if v else None
+        else:
+            sys.exit(f"Unknown key '{k}'. Use: {', '.join(db.ROLES)}, title, album, year, notes, excluded")
+    if fields:
+        db.upsert_song(conn, args.slug, **fields)
+    conn.commit()
+    args.phrases = False
+    cmd_show(conn, args)
+
+
+def cmd_people(conn, args):
+    q = """SELECT p.name, c.role, COUNT(*) AS n FROM credits c JOIN people p ON p.id = c.person_id
+           {where} GROUP BY p.id, c.role ORDER BY n DESC, p.name"""
+    rows = conn.execute(q.format(where="WHERE c.role = ?" if args.role else ""),
+                        (args.role,) if args.role else ()).fetchall()
+    for r in rows:
+        print(f"{r['name']:16s} {r['role']:10s} {r['n']:4d} song(s)")
+
+
+def cmd_person(conn, args):
+    rows = conn.execute("""SELECT s.slug, s.title, s.year, group_concat(c.role, ', ') AS roles
+                           FROM credits c JOIN people p ON p.id = c.person_id JOIN songs s ON s.id = c.song_id
+                           WHERE p.name = ? GROUP BY s.id ORDER BY s.year, s.slug""",
+                        (args.name,)).fetchall()
+    if not rows:
+        sys.exit(f"No songs credited to '{args.name}'.")
+    for r in rows:
+        print(f"{r['slug']:24s} {(r['title'] or ''):16s} {r['year'] or '':>4}  {r['roles']}")
+
+
+def cmd_runs(conn, args):
+    rows = conn.execute("SELECT * FROM training_runs ORDER BY id").fetchall()
+    if not rows:
+        print("No training runs yet.")
+        return
+    for r in rows:
+        m = json.loads(r["metrics_json"]) if r["metrics_json"] else {}
+        summary = ", ".join(f"{k}={v:.3f}" if isinstance(v, float) else f"{k}={v}" for k, v in m.items())
+        print(f"#{r['id']} {r['started_at']} {r['status']:7s} {r['base_model']}  "
+              f"songs={r['n_songs']} phrases={r['n_phrases']}\n     {summary or '-'}\n     {r['output_dir']}")
+        if r["notes"]:
+            print(f"     notes: {r['notes']}")
+
+
+def main():
+    sys.stdout.reconfigure(errors="replace")
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--db", help="database file (default: $LYRICS_DB or data/lyrics.db)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("list")
+    p = sub.add_parser("show")
+    p.add_argument("slug")
+    p.add_argument("--phrases", action="store_true", help="also print each phrase with its tones and notes")
+    p = sub.add_parser("set")
+    p.add_argument("slug")
+    p.add_argument("pairs", nargs="+", metavar="key=value")
+    p = sub.add_parser("people")
+    p.add_argument("--role", choices=db.ROLES)
+    p = sub.add_parser("person")
+    p.add_argument("name")
+    sub.add_parser("runs")
+    args = ap.parse_args()
+
+    conn = db.connect(args.db)
+    {"list": cmd_list, "show": cmd_show, "set": cmd_set, "people": cmd_people,
+     "person": cmd_person, "runs": cmd_runs}[args.cmd](conn, args)
+
+
+if __name__ == "__main__":
+    main()

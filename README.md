@@ -21,30 +21,100 @@ The model learns how melody and word tones relate from songs you provide as vide
 
    If a title line has no credit lines under it, delete the title yourself, because it can't be told apart from a lyric line.
 
-2. Run (inside the venv):
+   Optionally add **`info.txt`** for credits that the lyrics file doesn't have:
+   ```
+   singer: 陳奕迅
+   album: Shall We Dance? Shall We Talk!
+   year: 2000
+   ```
+   Keys: `title`, `singer`, `composer`, `lyricist`, `arranger`, `producer`, `album`, `year`, `notes`. Chinese labels such as `主唱` `曲` `詞` `專輯` also work.
+   For several names in one role, separate them with `/` or `、`.
+
+2. Choose where the database lives. It is a single SQLite file, kept outside the repo:
+   ```bat
+   set LYRICS_DB=E:\lyrics\lyrics.db
+   ```
+   On Linux use `export LYRICS_DB=...`. You can also pass `--db PATH` to any script. If you set neither, the database is `data/lyrics.db`.
+
+3. Run (inside the venv):
    ```bat
    python prepare_data.py
    python tone_stats.py
    ```
-   `prepare_data.py` runs four stages, and each one caches its results in `data/cache/`, so you can stop it and start it again:
+   `prepare_data.py` runs these stages. Each one skips work that's already done, so you can stop it and start it again:
 
    | Stage | What it does | Approx. time per song (RTX 5080) |
    |---|---|---|
+   | `register` | Saves the song, lyrics and credits to the database | instant |
    | `convert` | Extracts the audio to WAV with ffmpeg. ffmpeg comes from the `imageio-ffmpeg` package, so nothing extra needs installing. | ~2 s |
    | `separate` | Separates the vocals with Demucs | ~10 s |
    | `asr` | Times each sung character with Whisper large-v3 | ~30–60 s |
-   | `extract` | Matches the lyrics to those timings, then gets each character's pitch with torchcrepe | ~5 s |
+   | `extract` | Gets the pitch track with torchcrepe, matches the lyrics to the timings, and saves each sung character to the database | ~5 s |
 
    The first run also downloads the models: about 3 GB for Whisper and 80 MB for Demucs.
-   Output: one `data/processed/<song>.json` per song, giving each character's Jyutping, tone, 0243 level, timing and MIDI pitch.
 
-3. Check quality with `tone_stats.py`.
+   After `extract`, the database holds the Whisper output and the pitch track. You can then delete `data/cache/`, or lose it when the PC resets, without redoing any GPU work.
+   If you **edit a `lyrics.txt`**, the next run notices the change and re-matches that song from the database, without the GPU.
+
+4. Check quality with `tone_stats.py`.
    - Each song's **match** % is how much of its lyrics was matched to the singing. Below 50% usually means the `.txt` file doesn't match the recording.
    - The overall **agreement** score should be well above the shuffled baseline. That shows the melody follows the word tones, as it does in real Cantopop, and that the timing and pitch steps are working.
 
-`songs/` and `data/` are listed in `.gitignore`, so songs and lyrics are never pushed to GitHub. Use songs only for your own training, and don't redistribute them.
+`songs/`, `data/`, `models/` and `*.db` are listed in `.gitignore`, so songs, lyrics, the database and trained models are never pushed to GitHub. Use songs only for your own training, and don't redistribute them.
 
-Aim for at least 100–200 songs before training. More songs means better learning of how melody and tones fit.
+## The database
+
+| Table | Holds |
+|---|---|
+| `songs` | Title, album, year, source file and its SHA-256, duration, raw lyrics, `excluded` flag |
+| `people`, `credits` | Singers, composers, lyricists, arrangers and producers. Each person appears once, however many songs they're credited on. |
+| `alignments` | Per song: match %, the Whisper output, and the pitch track (10 ms frames) |
+| `phrases`, `syllables` | Each sung character: Jyutping, tone, 0243 level, start/end time, MIDI pitch |
+| `training_runs`, `training_run_songs` | Each training run: settings, scores, output folder, and which songs were used for training and validation |
+
+Credits are filled in automatically from the lyrics header and `info.txt`. Names in `info.txt` replace existing ones; the lyrics header only fills roles that are still empty. To browse or edit, use `songdb.py`:
+
+```bat
+python songdb.py list
+python songdb.py show king_of_karaoke --phrases
+python songdb.py set king_of_karaoke singer=陳奕迅 year=2000
+python songdb.py set king_of_karaoke excluded=1      # leave a bad song out of training
+python songdb.py people --role lyricist
+python songdb.py person 林夕
+python songdb.py runs
+```
+
+You can also open the file with any SQLite tool, such as DB Browser for SQLite.
+
+## Training
+
+```bat
+python train.py --dry-run                 # show the dataset, no GPU needed
+python train.py --notes "first 120 songs"
+```
+
+`train.py` always retrains from scratch using everything currently in the database. It:
+1. takes songs that aren't excluded and have a match of at least `--min-match` (default 0.5);
+2. holds out about 10% of songs for validation;
+3. fine-tunes a LoRA adapter on `Qwen/Qwen2.5-3B` (about 6 GB download on first use);
+4. writes lyrics for the held-out melodies and scores them.
+
+Each training example is one sung phrase. The prompt gives:
+- the previous line of lyrics;
+- the number of notes;
+- each note's pitch (`音高`) and its step from the previous note (`走向`);
+- each note's length (`時值`: short, medium or long).
+
+The model learns to write one character per note.
+
+Scores are stored in `training_runs` and listed by `python songdb.py runs`:
+- `length_match`: share of generated lines with exactly one character per note.
+- `tone_agreement`: how often the generated lyrics' 0243 tones move the same way as the melody.
+- `tone_agreement_ref`: the same score for the real lyrics, which is the target to reach.
+
+The adapter, `samples.txt` (real lyrics next to generated ones) and `run.json` are saved in `models/run_<timestamp>/`.
+
+Aim for at least 100–200 songs before training expecting useful results. With a handful of songs, a run only proves the pipeline works.
 
 ## Checking a GPU machine
 
