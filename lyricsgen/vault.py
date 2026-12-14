@@ -281,6 +281,11 @@ def open_encrypted(path, initial: bytes | None = None) -> EncryptedConnection:
     """Open (or create) an encrypted database. initial = plain SQLite bytes to start from."""
     if not hasattr(sqlite3.Connection, "deserialize"):
         raise RuntimeError("Encrypted databases need Python 3.11 or newer.")
+    try:
+        import cryptography  # noqa: F401
+    except ImportError:
+        sys.exit("The 'cryptography' package is missing, so the database can't be opened.\n"
+                 "Activate the venv and run:  pip install cryptography keyring")
     path = Path(path)
     conn = sqlite3.connect(":memory:", factory=EncryptedConnection)
     if path.exists():

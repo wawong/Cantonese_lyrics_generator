@@ -48,6 +48,8 @@ else
   echo "Installing PyTorch [$TORCH_CUDA] ..."
   "$PY" -m pip install --upgrade pip
   "$PY" -m pip install torch torchaudio --index-url "https://download.pytorch.org/whl/$TORCH_CUDA"
+  echo "Installing requirements-lite.txt (database essentials) ..."
+  "$PY" -m pip install -r requirements-lite.txt
   echo "Installing requirements.txt ..."
   "$PY" -m pip install -r requirements.txt
 fi

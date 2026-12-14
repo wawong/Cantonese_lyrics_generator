@@ -55,6 +55,9 @@ echo Installing PyTorch [%TORCH_CUDA%] ...
 if errorlevel 1 goto fail
 "%PY%" -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/%TORCH_CUDA%
 if errorlevel 1 goto fail
+echo Installing requirements-lite.txt [database essentials] ...
+"%PY%" -m pip install -r requirements-lite.txt
+if errorlevel 1 goto fail
 echo Installing requirements.txt ...
 "%PY%" -m pip install -r requirements.txt
 if errorlevel 1 goto fail
