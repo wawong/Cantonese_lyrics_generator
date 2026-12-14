@@ -8,6 +8,10 @@ Run it with the venv's Python:
 Full pip output goes to install.log; the screen shows only OK / FAILED per
 package, so a single failing package can't hide or block the others.
 """
+from lyricsgen.bootstrap import use_venv
+
+use_venv()  # always install into .venv, however this was started
+
 import importlib
 import subprocess
 import sys
