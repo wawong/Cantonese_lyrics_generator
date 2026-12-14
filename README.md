@@ -185,6 +185,9 @@ Scores are stored in `training_runs` and listed by `python songdb.py runs`:
 - `length_match`: share of generated lines with exactly one character per note. Generation is constrained to allow only single-character tokens for each note, then end the line (`lyricsgen/constrained.py`), so this is always 1.0.
 - `tone_fit`: how often the generated lyrics' 0243 tones don't move against the melody, skipping pairs across rests. This is the main score.
 - `tone_fit_ref`: the same score for the real lyrics, which is the target to reach.
+- `tone_fit_raw`: the same as `tone_fit`, but generated **without tone steering**. This shows what the model has learned on its own.
+
+**Tone steering** (`--tone-weight`, default 1.0; 0 turns it off): while generating, each candidate character's score is adjusted by how its 0243 tone moves compared with the melody. Moving against the melody gets a strong penalty, moving with it a small bonus, and oblique motion nothing. Nothing is steered across a rest. `samples.txt` shows the real, raw and steered lines side by side.
 - `tone_agreement` / `tone_agreement_ref`: stricter versions (tones must move exactly with the melody).
 
 The adapter, `samples.txt` (real lyrics next to generated ones) and `run.json` are saved in `models/run_<timestamp>/`.

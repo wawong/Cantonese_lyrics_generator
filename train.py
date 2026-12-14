@@ -13,7 +13,9 @@ Each run:
        length_match        generated phrase has one character per note (forced, so 1.0)
        tone_fit            share of neighbouring notes where the generated lyrics'
                            0243 tones don't move against the melody (pairs across a
-                           rest don't count), the standard measure
+                           rest don't count), the standard measure; generated with
+                           tone steering (--tone-weight)
+       tone_fit_raw        the same without steering: what the model learned itself
        tone_fit_ref        the same for the real lyrics, i.e. the target to reach
        tone_agreement(_ref) stricter: tones move exactly with the melody;
   5. records everything in the training_runs table (see: python songdb.py runs).
@@ -60,6 +62,8 @@ def parse_args():
     ap.add_argument("--min-match", type=float, default=0.5, help="skip songs aligned worse than this")
     ap.add_argument("--val-fraction", type=float, default=0.1)
     ap.add_argument("--eval-samples", type=int, default=40)
+    ap.add_argument("--tone-weight", type=float, default=1.0,
+                    help="strength of tone steering when generating (0 = off)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", help="output folder (default models/run_<timestamp>)")
     ap.add_argument("--notes", help="free text stored with the run")
@@ -120,32 +124,45 @@ def mean_loss(model, data, tok, bs, device):
     return total / n
 
 
-def evaluate(model, tok, examples, device):
+def evaluate(model, tok, examples, device, tone_weight=1.0):
     """Generate lyrics for each melody and score them against the melody.
 
-    Generation is constrained to exactly one Chinese character per note
-    (lyricsgen/constrained.py), so length_match should always be 1.0.
+    Each melody is generated twice, always with exactly one Chinese character
+    per note (lyricsgen/constrained.py):
+      raw      the model alone              -> tone_fit_raw
+      steered  tones steered to the melody  -> tone_fit (the main score)
     """
     from lyricsgen.cantonese import jyutping_of, tone_class
-    from lyricsgen.constrained import generate_line, single_char_token_ids, stop_token_ids
+    from lyricsgen.constrained import (generate_line, melody_signs, single_char_token_ids,
+                                       stop_token_ids, token_tone_classes)
     from lyricsgen.metrics import agreement, non_opposing, tone_pairs
 
     char_ids, stop_ids = single_char_token_ids(tok), stop_token_ids(tok)
-    print(f"  {len(char_ids)} single-character tokens allowed", flush=True)
+    print(f"  {len(char_ids)} single-character tokens allowed; looking up their tones ...", flush=True)
+    classes = token_tone_classes(tok, char_ids)
+    print(f"  {sum(c is not None for c in classes.values())} with a known tone", flush=True)
     set_training(model, False)
-    gen_pairs, ref_pairs, len_ok, samples = [], [], 0, []
+    raw_pairs, gen_pairs, ref_pairs, len_ok, samples = [], [], [], 0, []
+
+    def tones(text):
+        return [tone_class(j) for j in jyutping_of(text)] if text else []
+
     for ex in examples:
-        chars = generate_line(model, tok, ex["prompt"], len(ex["midis"]), char_ids, stop_ids, device)
-        len_ok += len(chars) == len(ex["midis"])
+        n = len(ex["midis"])
         timing = (ex.get("starts"), ex.get("ends"))
-        gen_pairs += tone_pairs(ex["midis"], [tone_class(j) for j in jyutping_of(chars)] if chars else [],
-                                *timing)
-        ref_pairs += tone_pairs(ex["midis"], [tone_class(j) for j in jyutping_of(ex["target"])], *timing)
-        samples.append((ex["prompt"], ex["target"], chars))
+        raw = generate_line(model, tok, ex["prompt"], n, char_ids, stop_ids, device)
+        steered = generate_line(model, tok, ex["prompt"], n, char_ids, stop_ids, device,
+                                classes, melody_signs(ex["midis"], *timing), tone_weight)
+        len_ok += len(steered) == n
+        raw_pairs += tone_pairs(ex["midis"], tones(raw), *timing)
+        gen_pairs += tone_pairs(ex["midis"], tones(steered), *timing)
+        ref_pairs += tone_pairs(ex["midis"], tones(ex["target"]), *timing)
+        samples.append((ex["prompt"], ex["target"], raw, steered))
     set_training(model, True)
     return {
         "length_match": len_ok / max(1, len(examples)),
         "tone_fit": non_opposing(gen_pairs),
+        "tone_fit_raw": non_opposing(raw_pairs),
         "tone_fit_ref": non_opposing(ref_pairs),
         "tone_agreement": agreement(gen_pairs),
         "tone_agreement_ref": agreement(ref_pairs),
@@ -210,11 +227,11 @@ def train_and_eval(args, train, val, out_dir):
     pool = val if val else train
     eval_set = random.Random(args.seed).sample(pool, min(args.eval_samples, len(pool)))
     print(f"Generating lyrics for {len(eval_set)} {'held-out' if val else 'TRAINING'} melodies ...")
-    scores, samples = evaluate(model, tok, eval_set, device)
+    scores, samples = evaluate(model, tok, eval_set, device, args.tone_weight)
 
     with open(out_dir / "samples.txt", "w", encoding="utf-8") as f:
-        for prompt, ref, gen in samples:
-            f.write(f"{prompt}\n  real: {ref}\n  gen : {gen}\n\n")
+        for prompt, ref, raw, steered in samples:
+            f.write(f"{prompt}\n  real   : {ref}\n  raw    : {raw}\n  steered: {steered}\n\n")
     metrics = {**scores,
                "train_loss": history[-1]["train_loss"],
                "val_loss": history[-1]["val_loss"],
