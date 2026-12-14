@@ -107,6 +107,24 @@ class DbTest(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT split FROM training_run_songs").fetchone()[0], "train")
 
 
+class DbPathTest(unittest.TestCase):
+    def test_relative_paths_resolve_from_repo(self):
+        import os
+        from unittest import mock
+
+        root = Path(__file__).resolve().parents[1]
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("LYRICS_DB", None)
+            self.assertEqual(db.resolve(), root / "data" / "lyrics.db")
+            self.assertEqual(db.resolve("x/my.db"), root / "x" / "my.db")
+            self.assertEqual(db.resolve("../outside/my.db"), root.parent / "outside" / "my.db")
+            os.environ["LYRICS_DB"] = "../env/lyrics.db"
+            self.assertEqual(db.resolve(), root.parent / "env" / "lyrics.db")
+            self.assertEqual(db.resolve("cli.db"), root / "cli.db")       # --db beats LYRICS_DB
+        absolute = Path("/abs/lyrics.db").resolve()
+        self.assertEqual(db.resolve(absolute), absolute)
+
+
 class MetadataParseTest(unittest.TestCase):
     def test_header(self):
         title, c = parse_header("歌名\n\n曲：甲 詞：乙/丙\n監製：丁、戊\n和音：己\n\n歌詞一")

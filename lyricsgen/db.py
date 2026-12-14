@@ -1,9 +1,10 @@
 """SQLite store for songs, credits, aligned notes and training runs.
 
-The database file lives outside the repo. Its location is set by (in order):
+The database file is not part of the repo. Its location is set by (in order):
   1. a --db command-line option,
   2. the LYRICS_DB environment variable,
   3. data/lyrics.db (git-ignored).
+Relative paths are always taken from the repo folder, whatever the current directory.
 Uses only the standard library.
 """
 import json
@@ -97,14 +98,25 @@ CREATE INDEX IF NOT EXISTS idx_phrases_song ON phrases(song_id);
 """
 
 
+def resolve(path=None) -> Path:
+    """The database path. Relative paths are taken from the repo folder, not the current directory."""
+    p = Path(path or os.environ.get("LYRICS_DB") or "data/lyrics.db").expanduser()
+    return p if p.is_absolute() else (ROOT / p).resolve()
+
+
 def default_path() -> Path:
-    return Path(os.environ.get("LYRICS_DB") or ROOT / "data" / "lyrics.db")
+    return resolve()
 
 
 def connect(path=None) -> sqlite3.Connection:
-    path = Path(path) if path else default_path()
-    if str(path) != ":memory:":
-        path.parent.mkdir(parents=True, exist_ok=True)
+    if str(path) == ":memory:":
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.executescript(SCHEMA)
+        return conn
+    path = resolve(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")

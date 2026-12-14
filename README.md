@@ -30,11 +30,12 @@ The model learns how melody and word tones relate from songs you provide as vide
    Keys: `title`, `singer`, `composer`, `lyricist`, `arranger`, `producer`, `album`, `year`, `notes`. Chinese labels such as `主唱` `曲` `詞` `專輯` also work.
    For several names in one role, separate them with `/` or `、`.
 
-2. Choose where the database lives. It is a single SQLite file, kept outside the repo:
+2. The database is a single SQLite file, `data/lyrics.db` inside the repo folder by default. Git ignores it.
+   **Relative paths always count from the repo folder**, not from the directory you run the command in. For example, this puts it in a folder next to the repo:
    ```bat
-   set LYRICS_DB=E:\lyrics\lyrics.db
+   set LYRICS_DB=..\lyrics_data\lyrics.db
    ```
-   On Linux use `export LYRICS_DB=...`. You can also pass `--db PATH` to any script. If you set neither, the database is `data/lyrics.db`.
+   On Linux use `export LYRICS_DB=...`. You can also pass `--db PATH` to any script, which overrides `LYRICS_DB`. Absolute paths such as `E:\lyrics\lyrics.db` work too.
 
 3. Run (inside the venv):
    ```bat

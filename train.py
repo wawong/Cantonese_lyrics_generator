@@ -200,6 +200,7 @@ def main():
     conn = db.connect(args.db)
     train, val, splits = build(conn, args.min_match, args.val_fraction)
     n_val_songs = sum(s == "val" for s in splits.values())
+    print(f"Database: {db.resolve(args.db)}")
     print(f"Dataset: {len(splits)} song(s) ({n_val_songs} held out), "
           f"{len(train)} training phrases, {len(val)} validation phrases.")
 

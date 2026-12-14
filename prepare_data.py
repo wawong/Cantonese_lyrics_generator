@@ -280,7 +280,7 @@ def main():
         print(f"No songs found in {SONGS}.")
         return
     conn = db.connect(args.db)
-    print(f"{len(songs)} song(s) found. Database: {args.db or db.default_path()}")
+    print(f"{len(songs)} song(s) found. Database: {db.resolve(args.db)}")
 
     changed = stage_register(conn, songs)
     if args.stage == "register":
