@@ -19,6 +19,15 @@ import sys
 from lyricsgen import db, tmpfiles, vault
 
 
+def spell(ch):
+    """'l' -> 'l(small L)', 'I' -> 'I(CAPITAL i)', '1' -> '1(digit)' ..."""
+    if ch.isdigit():
+        return f"{ch}(digit)"
+    if ch.isupper():
+        return f"{ch}(CAPITAL {ch.lower()})" if ch in "IO" else f"{ch}(CAPITAL)"
+    return f"{ch}(small {ch.upper()})" if ch in "lo" else f"{ch}(small)"
+
+
 def main():
     sys.stdout.reconfigure(errors="replace")
     ap = argparse.ArgumentParser(description=__doc__,
@@ -42,6 +51,8 @@ def main():
     print("=" * 40)
     print(f"   CODE:   {code}")
     print("=" * 40)
+    print("Spelled out (upper/lower case matters):")
+    print("   " + "  ".join(spell(ch) for ch in code))
     print("Expires in 60 minutes. On the other PC run:")
     print(f"   python fetch_db.py {code}")
 
