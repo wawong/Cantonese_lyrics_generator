@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Create .venv, install CUDA PyTorch + requirements.txt, then run the GPU check.
+#
+# Usage:
+#   ./setup.sh                 download packages from the internet
+#   ./setup.sh /media/usb/wheels   install offline from a folder of downloaded wheels
+#
+# Pick a different PyTorch CUDA build (default cu128):
+#   TORCH_CUDA=cu129 ./setup.sh
+set -euo pipefail
+cd "$(dirname "$0")"
+
+TORCH_CUDA="${TORCH_CUDA:-cu128}"
+PYTHON="${PYTHON:-python3}"
+WHEELS="${1:-}"
+PY=.venv/bin/python
+
+if ! command -v "$PYTHON" >/dev/null 2>&1; then
+  echo "[ERROR] $PYTHON not found. Install Python 3.10+." >&2
+  exit 1
+fi
+
+if ! { [ -x "$PY" ] && "$PY" -m pip --version >/dev/null 2>&1; }; then
+  rm -rf .venv   # missing or broken (e.g. a previous failed attempt left no pip)
+  echo "Creating virtual environment in .venv ..."
+  "$PYTHON" -m venv .venv || {
+    rm -rf .venv
+    echo "[ERROR] Could not create the venv. On Debian/Ubuntu: sudo apt install python3-venv" >&2
+    exit 1
+  }
+fi
+
+if [ -n "$WHEELS" ]; then
+  echo "Installing offline from $WHEELS ..."
+  "$PY" -m pip install --no-index --find-links "$WHEELS" torch -r requirements.txt
+else
+  echo "Installing PyTorch [$TORCH_CUDA] ..."
+  "$PY" -m pip install --upgrade pip
+  "$PY" -m pip install torch --index-url "https://download.pytorch.org/whl/$TORCH_CUDA"
+  echo "Installing requirements.txt ..."
+  "$PY" -m pip install -r requirements.txt
+fi
+
+echo
+"$PY" check_gpu.py --quick
+echo
+echo "Setup complete. To use the environment in this shell, run:"
+echo "  source .venv/bin/activate"

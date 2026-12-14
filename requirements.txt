@@ -1,0 +1,8 @@
+# Project dependencies, installed by setup.bat / setup.sh.
+#
+# Do NOT list torch here: the setup scripts install it from the PyTorch CUDA
+# index. Listing it here could make pip replace it with a CPU-only build from PyPI.
+#
+# Add one package per line, e.g.:
+# transformers
+# numpy

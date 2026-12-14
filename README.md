@@ -17,27 +17,52 @@ On a shared PC, ask the staff rather than updating the driver yourself.
 
 ### 2. Set up and run
 
+The setup script does the following:
+1. creates `.venv`, if it doesn't exist yet;
+2. installs the CUDA build of PyTorch;
+3. installs everything in `requirements.txt`;
+4. runs `check_gpu.py --quick`.
+
+It is safe to run again: the existing `.venv` is reused.
+
 **Windows**
 ```bat
 git clone https://github.com/wawong/Cantonese_lyrics_generator.git
 cd Cantonese_lyrics_generator
-python -m venv .venv
+setup.bat
 .venv\Scripts\activate
-pip install torch --index-url https://download.pytorch.org/whl/cu128
-python check_gpu.py --quick
 ```
 
 **Linux**
 ```bash
 git clone https://github.com/wawong/Cantonese_lyrics_generator.git
 cd Cantonese_lyrics_generator
-python3 -m venv .venv
+./setup.sh
 source .venv/bin/activate
-pip install torch --index-url https://download.pytorch.org/whl/cu128
-python check_gpu.py --quick
 ```
 
+The default PyTorch build is `cu128`. To use a different one, set `TORCH_CUDA` before running the script: `set TORCH_CUDA=cu129` on Windows, or `TORCH_CUDA=cu129 ./setup.sh` on Linux.
+
 To also test a large VRAM allocation and measure throughput, run `python check_gpu.py` without `--quick`.
+
+Add the project's other libraries to `requirements.txt`. Do not put `torch` there, because the scripts install it from the CUDA index.
+
+#### Offline install from a USB drive
+
+PCs that wipe on reboot need about 3 GB downloaded on every visit. To avoid that, download the wheels once onto a USB drive.
+Do this on a machine with the **same OS and Python version** as the target PC:
+
+```bat
+pip download torch --index-url https://download.pytorch.org/whl/cu128 -d E:\wheels
+pip download -r requirements.txt -d E:\wheels
+```
+
+Then install on the target PC without internet:
+
+```bat
+setup.bat E:\wheels
+```
+(On Linux: `./setup.sh /path/to/wheels`.)
 
 To confirm the install by hand:
 ```bash
