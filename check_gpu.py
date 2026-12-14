@@ -68,7 +68,12 @@ def check_torch(quick):
     report("import torch", True, f"torch {torch.__version__}")
     print(f"  Built with CUDA: {torch.version.cuda}")
     if torch.version.cuda is None:
-        report("CUDA-enabled torch build", False, "this is a CPU-only build; reinstall with CUDA")
+        report("CUDA-enabled torch build", False,
+               f"this is a CPU-only build ({torch.__version__}). Reinstall with:\n"
+               "    pip uninstall -y torch torchvision torchaudio\n"
+               "    pip install torch --index-url https://download.pytorch.org/whl/cu128\n"
+               "  (cu128 or newer is required for RTX 50-series / Blackwell GPUs; "
+               "needs NVIDIA driver >= 570)")
         return
 
     if not torch.cuda.is_available():
@@ -97,7 +102,9 @@ def check_torch(quick):
         for a in arch_list
     )
     report("GPU arch supported by torch build", supported,
-           f"{arch}; build has {' '.join(arch_list)}")
+           f"{arch}; build has {' '.join(arch_list)}"
+           + ("" if supported else
+              " -- install a newer torch build (e.g. whl/cu128 or later for sm_120)"))
 
     # cuDNN
     cudnn_ok = torch.backends.cudnn.is_available()
