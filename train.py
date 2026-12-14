@@ -64,6 +64,17 @@ def parse_args():
     return ap.parse_args()
 
 
+def set_training(model, flag):
+    """model.train()/model.eval() without their hooks.
+
+    Recent transformers versions hook train() to load optional Triton speed-up
+    code, which crashes on Windows ("No module named 'triton'"). Dropout and the
+    rest only read the .training flag, so set it directly.
+    """
+    for m in model.modules():
+        m.training = flag
+
+
 # --- training ----------------------------------------------------------------
 def encode(tok, ex, max_len):
     p = tok(ex["prompt"], add_special_tokens=False)["input_ids"]
@@ -96,13 +107,13 @@ def mean_loss(model, data, tok, bs, device):
 
     if not data:
         return None
-    model.eval()
+    set_training(model, False)
     total, n = 0.0, 0
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
         for b in batches(data, bs):
             total += model(**collate(b, tok.pad_token_id, device)).loss.item() * len(b)
             n += len(b)
-    model.train()
+    set_training(model, True)
     return total / n
 
 
@@ -112,7 +123,7 @@ def evaluate(model, tok, examples, device):
     from lyricsgen.cantonese import CJK, jyutping_of, tone_class
     from lyricsgen.metrics import agreement, tone_pairs
 
-    model.eval()
+    set_training(model, False)
     gen_pairs, ref_pairs, len_ok, samples = [], [], 0, []
     for ex in examples:
         enc = tok(ex["prompt"], return_tensors="pt", add_special_tokens=False).to(device)
@@ -125,7 +136,7 @@ def evaluate(model, tok, examples, device):
         gen_pairs += tone_pairs(ex["midis"], [tone_class(j) for j in jyutping_of(chars)] if chars else [])
         ref_pairs += tone_pairs(ex["midis"], [tone_class(j) for j in jyutping_of(ex["target"])])
         samples.append((ex["prompt"], ex["target"], chars))
-    model.train()
+    set_training(model, True)
     return {
         "length_match": len_ok / max(1, len(examples)),
         "tone_agreement": agreement(gen_pairs),
@@ -162,7 +173,7 @@ def train_and_eval(args, train, val, out_dir):
     total = steps_per_epoch * args.epochs
     sched = get_cosine_schedule_with_warmup(opt, max(1, total // 20), total)
 
-    model.train()
+    set_training(model, True)
     history = []
     for epoch in range(1, args.epochs + 1):
         random.shuffle(train_enc)
@@ -233,7 +244,14 @@ def main():
     try:
         metrics = train_and_eval(args, train, val, out_dir)
     except BaseException as e:  # record crashes and Ctrl+C too
-        db.finish_run(conn, run_id, "failed", notes=f"{type(e).__name__}: {e}"[:500])
+        import traceback
+
+        tb = traceback.extract_tb(e.__traceback__)
+        ours = [f for f in tb if Path(f.filename).resolve().parent == ROOT]
+        where = "; ".join(f"{Path(f.filename).name}:{f.lineno}" for f in ours[-2:])
+        lib = f"{Path(tb[-1].filename).parent.name}/{Path(tb[-1].filename).name}:{tb[-1].lineno}" if tb else ""
+        db.finish_run(conn, run_id, "failed",
+                      notes=f"{type(e).__name__}: {e} [at {where}; in {lib}]"[:500])
         raise
     db.finish_run(conn, run_id, "done", metrics, args.notes)
     print("\nResults:")
