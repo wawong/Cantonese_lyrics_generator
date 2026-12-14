@@ -284,8 +284,16 @@ def open_encrypted(path, initial: bytes | None = None) -> EncryptedConnection:
     try:
         import cryptography  # noqa: F401
     except ImportError:
-        sys.exit("The 'cryptography' package is missing, so the database can't be opened.\n"
-                 "Activate the venv and run:  pip install cryptography keyring")
+        venv_py = Path(__file__).resolve().parents[1] / ".venv" / (
+            "Scripts/python.exe" if os.name == "nt" else "bin/python")
+        in_venv = Path(sys.prefix).resolve() == venv_py.parents[1].resolve()
+        hint = ("Install it into this venv:\n"
+                f"    \"{sys.executable}\" -m pip install cryptography keyring") if in_venv or not venv_py.exists() \
+            else ("You are not using the project's venv. Either activate it first:\n"
+                  f"    {venv_py.parents[1] / ('Scripts/activate' if os.name == 'nt' else 'bin/activate')}\n"
+                  f"or run the script with its Python:\n    \"{venv_py}\" {Path(sys.argv[0]).name}")
+        sys.exit(f"The 'cryptography' package is missing, so the database can't be opened.\n"
+                 f"Python in use: {sys.executable}\n{hint}")
     path = Path(path)
     conn = sqlite3.connect(":memory:", factory=EncryptedConnection)
     if path.exists():
