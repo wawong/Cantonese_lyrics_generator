@@ -21,12 +21,20 @@ from lyricsgen.bootstrap import use_venv
 use_venv()  # re-run with .venv's Python if started with another one
 
 import argparse
+import importlib.util
 import json
 import math
+import os
 import random
 import sys
 import time
 from pathlib import Path
+
+# Triton (torch.compile's GPU compiler) doesn't exist on Windows. Without it,
+# anything that tries torch.compile crashes, so turn compiling off; training
+# doesn't need it.
+if importlib.util.find_spec("triton") is None:
+    os.environ.setdefault("TORCHDYNAMO_DISABLE", "1")
 
 from lyricsgen import db
 from lyricsgen.dataset import build
