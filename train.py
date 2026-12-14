@@ -10,7 +10,7 @@ Each run:
   2. holds out ~10% of songs (by song, not by phrase) for validation;
   3. fine-tunes a LoRA adapter on --base-model (fits a 16 GB GPU);
   4. generates lyrics for held-out melodies and scores them:
-       length_match        generated phrase has one character per note
+       length_match        generated phrase has one character per note (forced, so 1.0)
        tone_fit            share of neighbouring notes where the generated lyrics'
                            0243 tones don't move against the melody (pairs across a
                            rest don't count), the standard measure
@@ -121,20 +121,21 @@ def mean_loss(model, data, tok, bs, device):
 
 
 def evaluate(model, tok, examples, device):
-    """Generate lyrics for each melody and score them against the melody."""
-    import torch
-    from lyricsgen.cantonese import CJK, jyutping_of, tone_class
+    """Generate lyrics for each melody and score them against the melody.
+
+    Generation is constrained to exactly one Chinese character per note
+    (lyricsgen/constrained.py), so length_match should always be 1.0.
+    """
+    from lyricsgen.cantonese import jyutping_of, tone_class
+    from lyricsgen.constrained import generate_line, single_char_token_ids, stop_token_ids
     from lyricsgen.metrics import agreement, non_opposing, tone_pairs
 
+    char_ids, stop_ids = single_char_token_ids(tok), stop_token_ids(tok)
+    print(f"  {len(char_ids)} single-character tokens allowed", flush=True)
     set_training(model, False)
     gen_pairs, ref_pairs, len_ok, samples = [], [], 0, []
     for ex in examples:
-        enc = tok(ex["prompt"], return_tensors="pt", add_special_tokens=False).to(device)
-        with torch.no_grad():
-            out = model.generate(**enc, max_new_tokens=2 * len(ex["midis"]) + 8, do_sample=False,
-                                 pad_token_id=tok.pad_token_id)
-        text = tok.decode(out[0, enc["input_ids"].shape[1]:], skip_special_tokens=True).split("\n")[0]
-        chars = "".join(CJK.findall(text))
+        chars = generate_line(model, tok, ex["prompt"], len(ex["midis"]), char_ids, stop_ids, device)
         len_ok += len(chars) == len(ex["midis"])
         timing = (ex.get("starts"), ex.get("ends"))
         gen_pairs += tone_pairs(ex["midis"], [tone_class(j) for j in jyutping_of(chars)] if chars else [],

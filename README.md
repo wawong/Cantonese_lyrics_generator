@@ -182,6 +182,7 @@ The model learns to write one character per note.
 
 Scores are stored in `training_runs` and listed by `python songdb.py runs`:
 - `length_match`: share of generated lines with exactly one character per note.
+- `length_match`: share of generated lines with exactly one character per note. Generation is constrained to allow only single-character tokens for each note, then end the line (`lyricsgen/constrained.py`), so this is always 1.0.
 - `tone_fit`: how often the generated lyrics' 0243 tones don't move against the melody, skipping pairs across rests. This is the main score.
 - `tone_fit_ref`: the same score for the real lyrics, which is the target to reach.
 - `tone_agreement` / `tone_agreement_ref`: stricter versions (tones must move exactly with the melody).
